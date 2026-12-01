@@ -703,19 +703,13 @@ export default function Resources() {
               <Wrench size={12} />
               Under Maintenance
             </button>
-          ) : isAdmin ? (
-            <button
-              onClick={() => handleOpenRequestModal(item, true)}
-              className="w-full py-2 px-3 text-xs font-semibold rounded-lg border border-blue-600 text-blue-700 hover:bg-blue-600 hover:text-white flex items-center justify-center gap-1 mt-auto transition-colors duration-150">
-              <Calendar size={12} /> Book
-            </button>
-          ) : (
+          ) : !isAdmin ? (
             <button
               onClick={() => handleOpenRequestModal(item)}
               className="w-full py-2 px-3 text-xs font-semibold rounded-lg border border-blue-600 text-blue-700 hover:bg-blue-600 hover:text-white flex items-center justify-center gap-1 mt-auto transition-colors duration-150">
               <Calendar size={12} /> Request Booking
             </button>
-          )}
+          ) : null}
         </div>
       </div>
     );

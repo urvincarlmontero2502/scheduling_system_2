@@ -30,6 +30,7 @@ function formatCapacity(cap) {
 
 export default function Overview() {
   const { user } = useAuth();
+  const isSuperAdmin = user?.role === "admin";
   const navigate = useNavigate();
   const [stats, setStats] = useState({ pending: 0, approved: 0 });
 
@@ -82,6 +83,7 @@ export default function Overview() {
       address: payload.address || null,
       attendees: payload.attendees ? Number(payload.attendees) : null,
       priority: payload.priority || "normal",
+      status: payload.status || "pending",
       accept_pending_conflicts: payload.accept_pending_conflicts || false,
     };
 
@@ -463,7 +465,9 @@ export default function Overview() {
                             {item.is_maintenance ||
                             item.status === "maintenance"
                               ? "Under Maintenance"
-                              : "Request Booking"}
+                              : isSuperAdmin
+                                ? "Book"
+                                : "Request Booking"}
                           </button>
                         </div>
                       </div>
@@ -605,7 +609,9 @@ export default function Overview() {
                             {item.is_maintenance ||
                             item.status === "maintenance"
                               ? "Under Maintenance"
-                              : "Request Booking"}
+                              : isSuperAdmin
+                                ? "Book"
+                                : "Request Booking"}
                           </button>
                         </div>
                       </div>
@@ -622,6 +628,7 @@ export default function Overview() {
         onClose={() => setSelectedResource(null)}
         onSubmit={handleBookingSubmit}
         selectedFacility={selectedResource}
+        isDirectUse={isSuperAdmin}
       />
 
       <VehicleBookingModal
@@ -632,6 +639,7 @@ export default function Overview() {
         availableVehicles={resources.filter(
           (resource) => resource.type?.toLowerCase() === "vehicle",
         )}
+        isDirectUse={isSuperAdmin}
       />
     </div>
   );
