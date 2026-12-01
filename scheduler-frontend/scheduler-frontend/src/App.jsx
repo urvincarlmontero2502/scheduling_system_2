@@ -3,7 +3,6 @@ import {
   Routes,
   Route,
   Navigate,
-  useLocation,
 } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import { NotificationProvider } from "./context/NotificationContext";
@@ -31,10 +30,9 @@ import { useAuth } from "./context/AuthContext";
 
 function LandingOrDashboard() {
   const { user, loading } = useAuth();
-  const location = useLocation();
 
-  if (location.pathname === "/" && !loading && !user) {
-    return <Navigate to="/login" replace />;
+  if (loading || !user) {
+    return <Login />;
   }
 
   return (
