@@ -220,7 +220,7 @@ export default function ReportDropdown({
                   }}
                   placeholder={searchPlaceholder}
                   aria-label={`Search ${label.toLowerCase()}`}
-                  className="h-10 min-w-0 flex-1 bg-transparent text-sm text-slate-800 outline-none placeholder:text-slate-400"
+                  className="report-dropdown-search-input h-10 min-w-0 flex-1 bg-transparent text-sm text-slate-800 outline-none placeholder:text-slate-400"
                 />
                 <span className="shrink-0 text-[10px] text-slate-400">
                   {visibleOptions.length}
