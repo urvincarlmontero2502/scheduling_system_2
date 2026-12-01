@@ -132,7 +132,7 @@ export default function VehicleBookingModal({
     setCurrentMonthDate(new Date());
     const load = () =>
       api
-        .fetchBookings?.()
+        .fetchCalendarBookings?.()
         .then((res) => {
           const fetchedBookings = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
           setBookings(fetchedBookings);
