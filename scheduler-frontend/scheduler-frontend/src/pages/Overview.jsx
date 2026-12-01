@@ -622,6 +622,10 @@ export default function Overview() {
         onClose={() => setSelectedResource(null)}
         onSubmit={handleBookingSubmit}
         selectedFacility={selectedResource}
+        availableFacilities={resources.filter(
+          (resource) => resource.type?.toLowerCase() === "facility",
+        )}
+        onSelectAlternative={setSelectedResource}
       />
 
       <VehicleBookingModal
