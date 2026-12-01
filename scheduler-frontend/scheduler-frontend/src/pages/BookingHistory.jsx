@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import * as api from "../api/endpoints";
 import StatusBadge from "../components/StatusBadge";
+import ConfirmModal from "../components/ConfirmModal";
 import { Skeleton } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { useAuth } from "../context/AuthContext";
@@ -154,6 +155,7 @@ export default function BookingHistory() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [selectedBooking, setSelectedBooking] = useState(null);
+  const [removalConfirmation, setRemovalConfirmation] = useState(null);
   const toast = useToast();
   const { user } = useAuth();
   const canDelete = user?.role === "admin";
@@ -304,40 +306,84 @@ export default function BookingHistory() {
         )
       : null;
 
-  async function handleDelete(bookingId) {
-    if (
-      !window.confirm(
-        `Move booking #${bookingId} to Removed Bookings? An administrator can restore it later.`,
-      )
-    ) {
+  function handleDelete(bookingId) {
+    setRemovalConfirmation({ type: "single", bookingId });
+  }
+
+  async function confirmRemoval() {
+    if (!removalConfirmation) return;
+
+    if (removalConfirmation.type === "single") {
+      const { bookingId } = removalConfirmation;
+      try {
+        const removedBooking = bookings.find(
+          (booking) => (booking.id || booking.booking_id) === bookingId,
+        );
+        await api.deleteBooking(bookingId);
+        setBookings((prev) =>
+          prev.filter((b) => (b.id || b.booking_id) !== bookingId),
+        );
+        if (removedBooking) {
+          setRemovedBookings((prev) => [
+            { ...removedBooking, deleted_at: new Date().toISOString() },
+            ...prev,
+          ]);
+        }
+        if (
+          selectedBooking &&
+          (selectedBooking.id || selectedBooking.booking_id) === bookingId
+        ) {
+          setSelectedBooking(null);
+        }
+        invalidateCache(CACHE_KEYS.BOOKINGS);
+        window.dispatchEvent(new Event("cacheInvalidated"));
+        setRemovalConfirmation(null);
+      } catch (err) {
+        alert(err.response?.data?.message || "Failed to delete booking.");
+      }
       return;
     }
 
+    const selectedBookings = removalConfirmation.bookings;
+    const ids = selectedBookings.map((booking) => booking.id || booking.booking_id);
+    const prevBookings = [...bookings];
+    const updated = bookings.filter(
+      (booking) => !ids.includes(booking.id || booking.booking_id),
+    );
+    setBookings(updated);
+    writeCache(CACHE_KEYS.BOOKINGS, updated);
+
     try {
-      const removedBooking = bookings.find(
-        (booking) => (booking.id || booking.booking_id) === bookingId,
+      await Promise.all(
+        ids.map((id) =>
+          api.deleteBooking
+            ? api.deleteBooking(id)
+            : api.updateBookingStatus(id, "deleted"),
+        ),
       );
-      await api.deleteBooking(bookingId);
-      setBookings((prev) =>
-        prev.filter((b) => (b.id || b.booking_id) !== bookingId),
-      );
-      if (removedBooking) {
-        setRemovedBookings((prev) => [
-          { ...removedBooking, deleted_at: new Date().toISOString() },
-          ...prev,
-        ]);
-      }
-      if (
-        selectedBooking &&
-        (selectedBooking.id || selectedBooking.booking_id) === bookingId
-      ) {
-        setSelectedBooking(null);
-      }
+      const removedAt = new Date().toISOString();
+      setRemovedBookings((prev) => [
+        ...selectedBookings.map((booking) => ({ ...booking, deleted_at: removedAt })),
+        ...prev,
+      ]);
+      toast.success(`${selectedBookings.length} booking(s) moved to Removed Bookings.`);
       invalidateCache(CACHE_KEYS.BOOKINGS);
       window.dispatchEvent(new Event("cacheInvalidated"));
-    } catch (err) {
-      alert(err.response?.data?.message || "Failed to delete booking.");
+      setRemovalConfirmation(null);
+    } catch {
+      setBookings(prevBookings);
+      writeCache(CACHE_KEYS.BOOKINGS, prevBookings);
+      toast.error("Failed to move some bookings. Please try again.");
     }
+  }
+
+  function handleDeleteAll() {
+    if (filteredBookings.length === 0) {
+      toast.info("No bookings to delete.");
+      return;
+    }
+
+    setRemovalConfirmation({ type: "bulk", bookings: [...filteredBookings] });
   }
 
   async function handleRestore(bookingId) {
@@ -363,51 +409,6 @@ export default function BookingHistory() {
       toast.error(
         error?.response?.data?.message || "Could not restore the booking.",
       );
-    }
-  }
-
-  async function handleDeleteAll() {
-    if (filteredBookings.length === 0) {
-      toast.info("No bookings to delete.");
-      return;
-    }
-
-    const confirmed = window.confirm(
-      `Move all ${filteredBookings.length} booking(s) matching the current filter to Removed Bookings? An administrator can restore them later.`,
-    );
-    if (!confirmed) return;
-
-    const ids = filteredBookings.map((b) => b.id || b.booking_id);
-    const prevBookings = [...bookings];
-
-    // Optimistically remove matching bookings from state + cache
-    const updated = bookings.filter(
-      (b) => !ids.includes(b.id || b.booking_id),
-    );
-    setBookings(updated);
-    writeCache(CACHE_KEYS.BOOKINGS, updated);
-
-    try {
-      await Promise.all(
-        ids.map((id) =>
-          api.deleteBooking
-            ? api.deleteBooking(id)
-            : api.updateBookingStatus(id, "deleted"),
-        ),
-      );
-      const removedAt = new Date().toISOString();
-      setRemovedBookings((prev) => [
-        ...filteredBookings.map((booking) => ({ ...booking, deleted_at: removedAt })),
-        ...prev,
-      ]);
-      toast.success(`${filteredBookings.length} booking(s) deleted successfully`);
-      invalidateCache(CACHE_KEYS.BOOKINGS);
-      window.dispatchEvent(new Event("cacheInvalidated"));
-    } catch {
-      // Revert on failure
-      setBookings(prevBookings);
-      writeCache(CACHE_KEYS.BOOKINGS, prevBookings);
-      toast.error("Failed to delete some bookings. Please try again.");
     }
   }
 
@@ -1270,6 +1271,29 @@ export default function BookingHistory() {
           </div>
         </div>
       )}
+      <ConfirmModal
+        open={Boolean(removalConfirmation)}
+        onClose={() => setRemovalConfirmation(null)}
+        onConfirm={confirmRemoval}
+        title={
+          removalConfirmation?.type === "bulk"
+            ? `Move ${removalConfirmation.bookings.length} ${
+                removalConfirmation.bookings.length === 1 ? "booking" : "bookings"
+              } to Removed Bookings?`
+            : "Move booking to Removed?"
+        }
+        message={
+          removalConfirmation?.type === "bulk"
+            ? `These bookings match the current search and filter. They will be removed from Booking History, but an administrator can restore them later.`
+            : `Booking #${removalConfirmation?.bookingId} will be removed from Booking History. An administrator can restore it later.`
+        }
+        confirmText="Move to Removed"
+        cancelText="Keep bookings"
+        icon={Trash2}
+        iconBg="bg-rose-50"
+        iconColor="text-rose-600"
+        confirmButtonClass="bg-rose-600 hover:bg-rose-700"
+      />
     </div>
   );
 }

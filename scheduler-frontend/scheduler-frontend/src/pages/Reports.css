@@ -5,6 +5,10 @@
   }
 }
 
+.report-dropdown-menu .report-dropdown-search-input:focus-visible {
+  outline: none;
+}
+
 .report-dropdown-menu::-webkit-scrollbar {
   width: 7px;
 }
