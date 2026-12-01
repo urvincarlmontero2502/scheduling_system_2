@@ -617,7 +617,6 @@ export default function FacilityBookingModal({
     if (!canSubmit) return;
     setSubmitting(true);
     setSubmitError(null);
-    setSubmitAlternatives([]);
 
     const formatLocalDate = (dateStr) => {
       if (!dateStr) return "";
