@@ -999,7 +999,7 @@ export default function FacilityBookingModal({
           {/* Close grid + scroll body, open fixed footer */}
           </div>
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-3 px-6 py-4 border-t border-gray-200 flex-shrink-0 bg-white z-10">
+          <div className="flex flex-wrap items-end justify-end gap-3 px-6 py-4 border-t border-gray-200 flex-shrink-0 bg-white z-10">
             {conflict && (
               <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
                 <div className="rounded-lg border border-status-rejected/30 bg-status-rejected/5 px-3 py-2.5">
@@ -1124,28 +1124,30 @@ export default function FacilityBookingModal({
                 </div>
               </div>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md border border-line px-4 py-1.5 text-[13px] text-steel hover:bg-paper">
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={!canSubmit || submitting}
-              className="rounded-md bg-brand px-4 py-1.5 text-[12px] font-medium text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50 flex items-center justify-center gap-2"
-            >
-              {submitting ? (
-                <>
-                  <Loader2 size={14} className="animate-spin" />
-                  Submitting...
-                </>
-              ) : isDirectUse ? (
-                "Allocate"
-              ) : (
-                "Submit Request"
-              )}
-            </button>
+            <div className="ml-auto flex shrink-0 items-center gap-3 self-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-md border border-line px-4 py-1.5 text-[13px] text-steel hover:bg-paper">
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!canSubmit || submitting}
+                className="rounded-md bg-brand px-4 py-1.5 text-[12px] font-medium text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" />
+                    Submitting...
+                  </>
+                ) : isDirectUse ? (
+                  "Allocate"
+                ) : (
+                  "Submit Request"
+                )}
+              </button>
+            </div>
           </div>
         </form>
       </div>
