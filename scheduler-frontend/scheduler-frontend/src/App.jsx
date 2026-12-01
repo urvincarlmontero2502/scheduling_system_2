@@ -8,6 +8,7 @@ import { AuthProvider } from "./context/AuthContext";
 import { NotificationProvider } from "./context/NotificationContext";
 import { ToastProvider } from "./components/Toast";
 import ProtectedRoute from "./components/ProtectedRoute";
+import { SkeletonAppShellWithAuth } from "./components/Skeleton";
 import DashboardLayout from "./layouts/DashboardLayout";
 import Login from "./pages/Login";
 import Overview from "./pages/Overview";
@@ -31,7 +32,11 @@ import { useAuth } from "./context/AuthContext";
 function LandingOrDashboard() {
   const { user, loading } = useAuth();
 
-  if (loading || !user) {
+  if (loading) {
+    return <SkeletonAppShellWithAuth />;
+  }
+
+  if (!user) {
     return <Login />;
   }
 
