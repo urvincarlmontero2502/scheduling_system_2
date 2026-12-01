@@ -1289,9 +1289,8 @@ export default function BookingHistory() {
         }
         confirmText="Move to Removed"
         cancelText="Keep bookings"
-        icon={Trash2}
-        iconBg="bg-rose-50"
-        iconColor="text-rose-600"
+        titleIcon={Trash2}
+        titleIconColor="text-rose-600"
         confirmButtonClass="bg-rose-600 hover:bg-rose-700"
       />
     </div>
