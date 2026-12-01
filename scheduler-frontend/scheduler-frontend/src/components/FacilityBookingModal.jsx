@@ -129,7 +129,7 @@ export default function FacilityBookingModal({
     setCurrentMonthDate(new Date());
     const load = () =>
       api
-        .fetchBookings?.()
+        .fetchCalendarBookings?.()
         .then((res) => {
           const fetchedBookings = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
           setBookings(fetchedBookings);
