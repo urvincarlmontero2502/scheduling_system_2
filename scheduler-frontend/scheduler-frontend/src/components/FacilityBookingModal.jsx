@@ -72,8 +72,6 @@ export default function FacilityBookingModal({
   onClose,
   onSubmit,
   selectedFacility,
-  availableFacilities = [],
-  onSelectAlternative,
   isDirectUse = false,
 }) {
   const [formData, setFormData] = useState({
@@ -98,7 +96,6 @@ export default function FacilityBookingModal({
   const [suggestedSlots, setSuggestedSlots] = useState([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [submitError, setSubmitError] = useState(null);
-  const [submitAlternatives, setSubmitAlternatives] = useState([]);
   const [serverPendingConflicts, setServerPendingConflicts] = useState([]);
   const [acceptPendingConflicts, setAcceptPendingConflicts] = useState(false);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
@@ -305,66 +302,86 @@ export default function FacilityBookingModal({
           );
         })
       : null;
-  const alternativeFacilities = conflict
-    ? availableFacilities
-        .filter((facility) => {
-          const alternativeId = facility.resource_id || facility.id;
-          if (
-            alternativeId == null ||
-            String(alternativeId) === String(resourceId) ||
-            facility.is_maintenance ||
-            String(facility.status || "").toLowerCase() === "maintenance"
-          ) {
-            return false;
-          }
+  const conflictTimeSuggestions = [];
+  if (conflict && requestedStart !== null && requestedEnd > requestedStart) {
+    const duration = requestedEnd - requestedStart;
+    const busyIntervals = [];
+    let hasInvalidBookingTime = false;
 
-          const requestedAttendees = Number.parseInt(formData.attendees, 10);
-          const facilityCapacity = Number.parseInt(facility.capacity, 10);
-          if (
-            formData.attendees &&
-            Number.isFinite(facilityCapacity) &&
-            requestedAttendees > facilityCapacity
-          ) {
-            return false;
-          }
+    bookings.forEach((booking) => {
+      if (
+        !isMatch(booking, resourceId) ||
+        (!isApprovedStatus(booking.status) && !isPendingStatus(booking.status))
+      ) {
+        return;
+      }
 
-          const bufferMinutes = Math.max(
-            0,
-            Number(facility.buffer_minutes ?? 30),
-          );
-          return !bookings.some((booking) => {
-            if (
-              !isMatch(booking, alternativeId) ||
-              (!isApprovedStatus(booking.status) &&
-                !isPendingStatus(booking.status))
-            ) {
-              return false;
-            }
+      const bookingStart = toDateTimeMins(booking.start_date, booking.start_time);
+      const bookingEnd = toDateTimeMins(
+        booking.end_date || booking.start_date,
+        booking.end_time,
+        true,
+      );
+      if (bookingStart === null || bookingEnd === null) {
+        hasInvalidBookingTime = true;
+        return;
+      }
+      busyIntervals.push([
+        bookingStart - BUFFER_MINUTES,
+        bookingEnd + BUFFER_MINUTES,
+      ]);
+    });
 
-            const bookingStart = toDateTimeMins(
-              booking.start_date,
-              booking.start_time,
-            );
-            const bookingEnd = toDateTimeMins(
-              booking.end_date || booking.start_date,
-              booking.end_time,
-              true,
-            );
-            if (
-              [requestedStart, requestedEnd, bookingStart, bookingEnd].some(
-                (value) => value === null,
-              )
-            ) {
-              return true;
-            }
-            return (
-              Math.max(requestedStart, bookingStart - bufferMinutes) <
-              Math.min(requestedEnd, bookingEnd + bufferMinutes)
-            );
-          });
-        })
-        .slice(0, 3)
-    : [];
+    if (!hasInvalidBookingTime) {
+      busyIntervals.sort((left, right) => left[0] - right[0]);
+      const isAvailable = (start, end) =>
+        !busyIntervals.some(
+          ([busyStart, busyEnd]) => start < busyEnd && end > busyStart,
+        );
+      const toSuggestionDateTime = (minutes) =>
+        new Date(minutes * 60000).toISOString().replace("T", " ").slice(0, 19);
+      const addSuggestion = (start, label) => {
+        conflictTimeSuggestions.push({
+          start_time: toSuggestionDateTime(start),
+          end_time: toSuggestionDateTime(start + duration),
+          label,
+        });
+      };
+
+      const conflictEnd = toDateTimeMins(
+        conflict.end_date || conflict.start_date,
+        conflict.end_time,
+        true,
+      );
+      const requestedDayEnd =
+        Math.floor(requestedStart / (24 * 60)) * 24 * 60 + 24 * 60;
+      let sameDayStart = Math.max(
+        requestedStart,
+        conflictEnd + BUFFER_MINUTES,
+      );
+
+      while (sameDayStart + duration <= requestedDayEnd) {
+        if (isAvailable(sameDayStart, sameDayStart + duration)) {
+          addSuggestion(sameDayStart, "Same date, later time");
+          break;
+        }
+        const overlappingInterval = busyIntervals.find(
+          ([busyStart, busyEnd]) =>
+            sameDayStart < busyEnd && sameDayStart + duration > busyStart,
+        );
+        if (!overlappingInterval) break;
+        sameDayStart = Math.max(sameDayStart + 1, overlappingInterval[1]);
+      }
+
+      for (let dayOffset = 1; dayOffset <= 365; dayOffset += 1) {
+        const candidateStart = requestedStart + dayOffset * 24 * 60;
+        if (isAvailable(candidateStart, candidateStart + duration)) {
+          addSuggestion(candidateStart, "Another day, same time");
+          break;
+        }
+      }
+    }
+  }
   const pendingConflictDetails = [
     ...(pendingConflict
       ? [{
@@ -386,14 +403,6 @@ export default function FacilityBookingModal({
     setServerPendingConflicts([]);
     setSubmitError(null);
     setFormData((prev) => ({ ...prev, [field]: value }));
-  };
-
-  const selectAlternative = (facility) => {
-    setAcceptPendingConflicts(false);
-    setServerPendingConflicts([]);
-    setSubmitError(null);
-    setSubmitAlternatives([]);
-    onSelectAlternative?.(facility);
   };
 
   // Apply a suggested slot to the form
@@ -638,13 +647,11 @@ export default function FacilityBookingModal({
       .catch((err) => {
         if (err?.type === "conflict") {
           setSubmitError(err.message);
-          setSubmitAlternatives(err.alternatives || []);
           setSuggestedSlots(err.suggestions || []);
           setServerPendingConflicts(err.pendingConflicts || []);
           setAcceptPendingConflicts(false);
         } else if (err?.type === "error") {
           setSubmitError(err.message);
-          setSubmitAlternatives([]);
         } else {
           setSubmitError("Failed to submit booking request.");
         }
@@ -1024,29 +1031,30 @@ export default function FacilityBookingModal({
                   )}
                   <div className="mt-2 border-t border-status-rejected/15 pt-2">
                     <p className="text-[10.5px] font-semibold text-ink">
-                      Recommended alternatives
+                      Suggested dates and times
                     </p>
-                    {alternativeFacilities.length > 0 ? (
+                    {conflictTimeSuggestions.length > 0 ? (
                       <>
                         <div className="mt-1 flex flex-wrap gap-1.5">
-                          {alternativeFacilities.map((facility) => (
+                          {conflictTimeSuggestions.map((slot) => (
                             <button
-                              key={facility.resource_id || facility.id}
+                              key={`${slot.start_time}-${slot.end_time}`}
                               type="button"
-                              onClick={() => selectAlternative(facility)}
+                              onClick={() => applySlot(slot)}
                               className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-50"
                             >
-                              Use {facility.name}
+                              {slot.label}: {formatSlotLabel(slot.start_time, slot.end_time)}
                             </button>
                           ))}
                         </div>
                         <p className="mt-1 text-[10px] text-steel">
+                          Select a suggestion to update the booking dates and times.
                           Availability is rechecked when you submit.
                         </p>
                       </>
                     ) : (
                       <p className="mt-0.5 text-[10px] text-steel">
-                        No other facilities appear available for this date and time.
+                        No alternative date and time was found within the next year.
                       </p>
                     )}
                   </div>
@@ -1081,7 +1089,7 @@ export default function FacilityBookingModal({
                 </div>
               </div>
             )}
-            {suggestedSlots.length > 0 && (
+            {suggestedSlots.length > 0 && !conflict && (
               <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
                 <p className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-ink">
                   <Sparkles size={12} className="text-brand" />
@@ -1113,21 +1121,6 @@ export default function FacilityBookingModal({
                     <Clock size={13} />
                     {submitError}
                   </p>
-                  {submitAlternatives.length > 0 && (
-                    <div className="mt-1.5">
-                      <p className="text-[10.5px] font-medium text-rose-600">Alternative resources available:</p>
-                      <div className="mt-1 flex flex-wrap gap-1.5">
-                        {submitAlternatives.map((alt) => (
-                          <span
-                            key={alt.resource_id || alt.id}
-                            className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-medium text-rose-800"
-                          >
-                            {alt.name || alt.resource_name || "Resource"}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </div>
               </div>
             )}
