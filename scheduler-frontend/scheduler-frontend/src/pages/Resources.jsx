@@ -907,6 +907,10 @@ export default function Resources() {
           })
         }
         selectedFacility={selectedResource}
+        availableFacilities={resources.filter(
+          (resource) => resource.type?.toLowerCase() === "facility",
+        )}
+        onSelectAlternative={setSelectedResource}
         isDirectUse={isDirectUse}
       />
 

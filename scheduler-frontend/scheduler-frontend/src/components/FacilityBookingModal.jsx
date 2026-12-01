@@ -72,6 +72,8 @@ export default function FacilityBookingModal({
   onClose,
   onSubmit,
   selectedFacility,
+  availableFacilities = [],
+  onSelectAlternative,
   isDirectUse = false,
 }) {
   const [formData, setFormData] = useState({
@@ -303,6 +305,66 @@ export default function FacilityBookingModal({
           );
         })
       : null;
+  const alternativeFacilities = conflict
+    ? availableFacilities
+        .filter((facility) => {
+          const alternativeId = facility.resource_id || facility.id;
+          if (
+            alternativeId == null ||
+            String(alternativeId) === String(resourceId) ||
+            facility.is_maintenance ||
+            String(facility.status || "").toLowerCase() === "maintenance"
+          ) {
+            return false;
+          }
+
+          const requestedAttendees = Number.parseInt(formData.attendees, 10);
+          const facilityCapacity = Number.parseInt(facility.capacity, 10);
+          if (
+            formData.attendees &&
+            Number.isFinite(facilityCapacity) &&
+            requestedAttendees > facilityCapacity
+          ) {
+            return false;
+          }
+
+          const bufferMinutes = Math.max(
+            0,
+            Number(facility.buffer_minutes ?? 30),
+          );
+          return !bookings.some((booking) => {
+            if (
+              !isMatch(booking, alternativeId) ||
+              (!isApprovedStatus(booking.status) &&
+                !isPendingStatus(booking.status))
+            ) {
+              return false;
+            }
+
+            const bookingStart = toDateTimeMins(
+              booking.start_date,
+              booking.start_time,
+            );
+            const bookingEnd = toDateTimeMins(
+              booking.end_date || booking.start_date,
+              booking.end_time,
+              true,
+            );
+            if (
+              [requestedStart, requestedEnd, bookingStart, bookingEnd].some(
+                (value) => value === null,
+              )
+            ) {
+              return true;
+            }
+            return (
+              Math.max(requestedStart, bookingStart - bufferMinutes) <
+              Math.min(requestedEnd, bookingEnd + bufferMinutes)
+            );
+          });
+        })
+        .slice(0, 3)
+    : [];
   const pendingConflictDetails = [
     ...(pendingConflict
       ? [{
@@ -324,6 +386,14 @@ export default function FacilityBookingModal({
     setServerPendingConflicts([]);
     setSubmitError(null);
     setFormData((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const selectAlternative = (facility) => {
+    setAcceptPendingConflicts(false);
+    setServerPendingConflicts([]);
+    setSubmitError(null);
+    setSubmitAlternatives([]);
+    onSelectAlternative?.(facility);
   };
 
   // Apply a suggested slot to the form
@@ -952,6 +1022,34 @@ export default function FacilityBookingModal({
                       )}
                     </p>
                   )}
+                  <div className="mt-2 border-t border-status-rejected/15 pt-2">
+                    <p className="text-[10.5px] font-semibold text-ink">
+                      Recommended alternatives
+                    </p>
+                    {alternativeFacilities.length > 0 ? (
+                      <>
+                        <div className="mt-1 flex flex-wrap gap-1.5">
+                          {alternativeFacilities.map((facility) => (
+                            <button
+                              key={facility.resource_id || facility.id}
+                              type="button"
+                              onClick={() => selectAlternative(facility)}
+                              className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-50"
+                            >
+                              Use {facility.name}
+                            </button>
+                          ))}
+                        </div>
+                        <p className="mt-1 text-[10px] text-steel">
+                          Availability is rechecked when you submit.
+                        </p>
+                      </>
+                    ) : (
+                      <p className="mt-0.5 text-[10px] text-steel">
+                        No other facilities appear available for this date and time.
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
