@@ -251,6 +251,7 @@ export default function Overview() {
     const lower = name.toLowerCase();
     if (
       lower.includes("dumptruck") ||
+      lower.includes("truck mounted crane") ||
       lower.includes("backhoe") ||
       lower.includes("payloader") ||
       lower.includes("bulldozer") ||
