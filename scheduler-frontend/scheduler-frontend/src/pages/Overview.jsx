@@ -1,10 +1,10 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { isSpecialEvent } from "../utils/specialEvents";
 import { formatResourcePrice } from "../utils/resourcePricing";
 import { useAuth } from "../context/AuthContext";
 import { useCachedData } from "../hooks/useCachedData";
 import { useTabUrlSync } from "../hooks/useTabUrlSync";
+import { CACHE_KEYS } from "../utils/cache";
 import {
   Search,
   Building2,
@@ -21,6 +21,11 @@ import * as api from "../api/endpoints";
 import FacilityBookingModal from "../components/FacilityBookingModal";
 import VehicleBookingModal from "../components/VehicleBookingModal";
 
+async function fetchGlobalBookingStats() {
+  const response = await api.fetchDashboardStats();
+  return { data: [response.data] };
+}
+
 /** Format capacity with "pax" suffix, avoiding duplication */
 function formatCapacity(cap) {
   if (!cap) return "Not specified";
@@ -32,7 +37,6 @@ export default function Overview() {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === "admin";
   const navigate = useNavigate();
-  const [stats, setStats] = useState({ pending: 0, approved: 0 });
 
   // Cached data hooks — data persists across page switches
   const {
@@ -40,10 +44,15 @@ export default function Overview() {
     loading,
     refetch: refetchResources,
   } = useCachedData("resources", api.fetchResources);
-  const { data: bookings, refetch: refetchBookings } = useCachedData(
-    "bookings",
-    api.fetchBookings,
+  const {
+    data: statsRecords,
+    loading: statsLoading,
+    refetch: refetchStats,
+  } = useCachedData(
+    CACHE_KEYS.BOOKING_STATS,
+    fetchGlobalBookingStats,
   );
+  const stats = statsRecords[0] || {};
 
   const [selectedResource, setSelectedResource] = useState(null);
   // URL-synchronized sub-tab state
@@ -51,17 +60,22 @@ export default function Overview() {
   const [vehicleSubFilter, setVehicleSubFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Recompute stats whenever bookings change
   useEffect(() => {
-    const requests = bookings.filter((b) => !isSpecialEvent(b));
-    const pendingCount = requests.filter(
-      (b) => b?.status?.toLowerCase() === "pending",
-    ).length;
-    const approvedCount = requests.filter(
-      (b) => b?.status?.toLowerCase() === "approved",
-    ).length;
-    setStats({ pending: pendingCount, approved: approvedCount });
-  }, [bookings]);
+    const refreshVisibleDashboard = () => {
+      if (document.visibilityState === "visible") {
+        refetchStats();
+      }
+    };
+    const intervalId = window.setInterval(refreshVisibleDashboard, 30_000);
+    window.addEventListener("focus", refreshVisibleDashboard);
+    document.addEventListener("visibilitychange", refreshVisibleDashboard);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", refreshVisibleDashboard);
+      document.removeEventListener("visibilitychange", refreshVisibleDashboard);
+    };
+  }, [refetchStats]);
 
   const handleOpenBooking = (resource) => {
     setSelectedResource(resource);
@@ -193,14 +207,14 @@ export default function Overview() {
   const STATS_ITEMS = [
     {
       label: "Pending requests",
-      value: loading ? "..." : (stats.pending ?? 0),
+      value: statsLoading ? "..." : (stats.pending ?? 0),
       icon: Clock,
       color: "text-orange-500",
       labelColor: "text-orange-600",
     },
     {
-      label: "Approved this week",
-      value: loading ? "..." : (stats.approved ?? 0),
+      label: "Approved requests",
+      value: statsLoading ? "..." : (stats.approved ?? 0),
       icon: CheckCircle,
       color: "text-green-600",
       labelColor: "text-green-700",
