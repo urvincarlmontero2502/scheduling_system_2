@@ -22,6 +22,7 @@ import {
   Sparkles,
   CheckCircle2,
 } from "lucide-react";
+import { findAvailableAlternativeResources } from "../utils/bookingAlternatives";
 
 // Helper: robustly extract date parts from various formats
 const parseDate = (dateStr) => {
@@ -72,6 +73,8 @@ export default function FacilityBookingModal({
   onClose,
   onSubmit,
   selectedFacility,
+  availableFacilities = [],
+  onSelectFacility,
   isDirectUse = false,
 }) {
   const [formData, setFormData] = useState({
@@ -94,6 +97,7 @@ export default function FacilityBookingModal({
   const [submitting, setSubmitting] = useState(false);
   const [bookings, setBookings] = useState([]);
   const [suggestedSlots, setSuggestedSlots] = useState([]);
+  const [submitAlternatives, setSubmitAlternatives] = useState([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [submitError, setSubmitError] = useState(null);
   const [serverPendingConflicts, setServerPendingConflicts] = useState([]);
@@ -302,6 +306,38 @@ export default function FacilityBookingModal({
           );
         })
       : null;
+  const alternativeFacilities =
+    conflict || pendingConflict || submitAlternatives.length > 0
+      ? findAvailableAlternativeResources({
+          resources: availableFacilities,
+          bookings,
+          selectedResourceIds: [resourceId],
+          startDate: formData.start_date,
+          endDate: formData.end_date,
+          startTime: formData.start_time,
+          endTime: formData.end_time,
+        })
+      : [];
+  const serverAlternativeFacilities = submitAlternatives
+    .map((alternative) =>
+      availableFacilities.find(
+        (facility) =>
+          String(facility.resource_id || facility.id) ===
+          String(alternative.resource_id || alternative.id),
+      ),
+    )
+    .filter(Boolean);
+  const suggestedFacilities = [
+    ...alternativeFacilities,
+    ...serverAlternativeFacilities,
+  ].filter(
+    (facility, index, facilities) =>
+      facilities.findIndex(
+        (other) =>
+          String(other.resource_id || other.id) ===
+          String(facility.resource_id || facility.id),
+      ) === index,
+  );
   const conflictTimeSuggestions = [];
   if (conflict && requestedStart !== null && requestedEnd > requestedStart) {
     const duration = requestedEnd - requestedStart;
@@ -402,7 +438,17 @@ export default function FacilityBookingModal({
     setAcceptPendingConflicts(false);
     setServerPendingConflicts([]);
     setSubmitError(null);
+    setSubmitAlternatives([]);
     setFormData((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const selectAlternativeFacility = (facility) => {
+    setAcceptPendingConflicts(false);
+    setServerPendingConflicts([]);
+    setSubmitError(null);
+    setSuggestedSlots([]);
+    setSubmitAlternatives([]);
+    onSelectFacility?.(facility);
   };
 
   // Apply a suggested slot to the form
@@ -617,6 +663,7 @@ export default function FacilityBookingModal({
     if (!canSubmit) return;
     setSubmitting(true);
     setSubmitError(null);
+    setSubmitAlternatives([]);
 
     const formatLocalDate = (dateStr) => {
       if (!dateStr) return "";
@@ -646,6 +693,7 @@ export default function FacilityBookingModal({
       .catch((err) => {
         if (err?.type === "conflict") {
           setSubmitError(err.message);
+          setSubmitAlternatives(err.alternatives || []);
           setSuggestedSlots(err.suggestions || []);
           setServerPendingConflicts(err.pendingConflicts || []);
           setAcceptPendingConflicts(false);
@@ -1057,6 +1105,29 @@ export default function FacilityBookingModal({
                       </p>
                     )}
                   </div>
+                  {suggestedFacilities.length > 0 && (
+                    <div className="mt-2 border-t border-status-rejected/15 pt-2">
+                      <p className="text-[10.5px] font-semibold text-ink">
+                        Other available facilities for the same dates and times
+                      </p>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {suggestedFacilities.map((facility) => (
+                          <button
+                            key={facility.resource_id || facility.id}
+                            type="button"
+                            onClick={() => selectAlternativeFacility(facility)}
+                            className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-50"
+                          >
+                            Use {facility.name}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="mt-1 text-[10px] text-steel">
+                        Suggestions match the facility type and are checked for
+                        availability at the requested time.
+                      </p>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1120,6 +1191,25 @@ export default function FacilityBookingModal({
                     <Clock size={13} />
                     {submitError}
                   </p>
+                  {!conflict && suggestedFacilities.length > 0 && (
+                    <>
+                      <p className="mt-1 text-[10.5px] font-medium text-rose-700">
+                        Other available facilities for the same dates and times:
+                      </p>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {suggestedFacilities.map((facility) => (
+                          <button
+                            key={facility.resource_id || facility.id}
+                            type="button"
+                            onClick={() => selectAlternativeFacility(facility)}
+                            className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-medium text-rose-800 hover:bg-rose-200"
+                          >
+                            Use {facility.name}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             )}

@@ -628,6 +628,10 @@ export default function Overview() {
         onClose={() => setSelectedResource(null)}
         onSubmit={handleBookingSubmit}
         selectedFacility={selectedResource}
+        availableFacilities={resources.filter(
+          (resource) => resource.type?.toLowerCase() === "facility",
+        )}
+        onSelectFacility={setSelectedResource}
         isDirectUse={isSuperAdmin}
       />
 
@@ -636,6 +640,7 @@ export default function Overview() {
         onClose={() => setSelectedResource(null)}
         onSubmit={handleBookingSubmit}
         selectedVehicle={selectedResource}
+        onSelectVehicle={setSelectedResource}
         availableVehicles={resources.filter(
           (resource) => resource.type?.toLowerCase() === "vehicle",
         )}

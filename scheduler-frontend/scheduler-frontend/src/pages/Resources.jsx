@@ -879,6 +879,7 @@ export default function Resources() {
           })
         }
         selectedVehicle={selectedResource}
+        onSelectVehicle={setSelectedResource}
         availableVehicles={resources.filter(
           (resource) => resource.type?.toLowerCase() === "vehicle",
         )}
@@ -901,6 +902,10 @@ export default function Resources() {
           })
         }
         selectedFacility={selectedResource}
+        availableFacilities={resources.filter(
+          (resource) => resource.type?.toLowerCase() === "facility",
+        )}
+        onSelectFacility={setSelectedResource}
         isDirectUse={isDirectUse}
       />
 
