@@ -201,6 +201,21 @@ class BookingRemovalRequestTest extends TestCase
         $this->assertNotNull($booking->fresh()->deleted_at);
     }
 
+    public function test_admin_can_move_a_rejected_booking_to_the_trash_bin(): void
+    {
+        $booking = $this->createBooking($this->staff, 'rejected');
+        Sanctum::actingAs($this->createUser('admin', 'Poblacion'));
+
+        $this->deleteJson("/api/bookings/{$booking->booking_id}")
+            ->assertOk()
+            ->assertJsonPath('message', 'Booking deleted successfully.');
+
+        $this->assertNotNull($booking->fresh()->deleted_at);
+        $this->getJson('/api/bookings/removed')
+            ->assertOk()
+            ->assertJsonPath('0.booking_id', $booking->booking_id);
+    }
+
     public function test_barangay_admin_cannot_directly_remove_a_pending_booking_from_another_barangay(): void
     {
         $otherStaff = $this->createUser('staff', 'Bunga');

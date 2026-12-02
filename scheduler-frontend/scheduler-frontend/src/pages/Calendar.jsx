@@ -1075,6 +1075,7 @@ export default function CalendarView() {
                     canModerate={canModerate}
                     canRemoveApproved={canRemoveApproved}
                     canRemovePending={canRemovePending}
+                    canRemoveRejected={user?.role === "admin"}
                     canRequestRemoval={
                       !["admin", "barangay_admin"].includes(user?.role) &&
                       String(selectedBooking.owner_user_id) === String(user?.user_id)
