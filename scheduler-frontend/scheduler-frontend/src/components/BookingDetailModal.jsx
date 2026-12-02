@@ -65,6 +65,7 @@ export default function BookingDetailModal({
   canModerate = false,
   canRemoveApproved = false,
   canRemovePending = false,
+  canRemoveRejected = false,
   canRequestRemoval = false,
 }) {
   const [rejectionReason, setRejectionReason] = useState("");
@@ -79,7 +80,8 @@ export default function BookingDetailModal({
   const canRemoveBooking =
     onDelete &&
     ((isPending && canRemovePending) ||
-      (status === "approved" && canRemoveApproved));
+      (status === "approved" && canRemoveApproved) ||
+      (status === "rejected" && canRemoveRejected));
 
   useEffect(() => {
     let active = true;
@@ -611,7 +613,9 @@ export default function BookingDetailModal({
                 <FileText size={14} /> Generate SOA
               </button>
             )}
-            {canModerate && !["pending", "approved"].includes(status) && (
+            {canModerate &&
+              !["pending", "approved"].includes(status) &&
+              !(status === "rejected" && canRemoveRejected) && (
               <span className="flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-slate-100 px-4 text-sm font-medium text-slate-500 sm:w-auto">
                 <FileText size={14} /> No actions available
               </span>
@@ -673,9 +677,9 @@ export default function BookingDetailModal({
           const removed = await onDelete?.(bookingId);
           if (removed !== false) setShowRemoveConfirm(false);
         }}
-        title={`Remove ${status} booking`}
-        message={`Are you sure you want to remove ${status} booking #${bookingId}? This action cannot be undone.`}
-        confirmText="Remove"
+        title={`Move ${status} booking to Trash Bin`}
+        message={`Are you sure you want to move booking #${bookingId} to the Trash Bin? An administrator can restore it later or permanently delete it from the Trash Bin.`}
+        confirmText="Move to Trash"
         titleIcon={Trash2}
         titleIconColor="text-rose-600"
         confirmButtonClass="bg-rose-600 hover:bg-rose-700"
