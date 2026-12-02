@@ -33,6 +33,8 @@ body {
   bottom: 12px !important;
   width: 70px !important;
   overflow: hidden !important;
+  transform: scale(0.75);
+  transform-origin: bottom right;
   transition: width 0.3s ease !important;
 }
 
@@ -45,6 +47,7 @@ body {
   .grecaptcha-badge {
     right: 10px !important;
     bottom: 10px !important;
+    transform: scale(0.65);
   }
 }
 
