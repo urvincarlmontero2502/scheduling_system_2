@@ -596,10 +596,13 @@ class BookingConflictDetectionTest extends TestCase
         $mail = new BookingApproved($booking, $this->user);
 
         $this->assertSame(3000.0, $mail->soa['amount']);
-        $this->assertStringContainsString('JBG-2026-0001', $mail->render());
+        $rendered = $mail->render();
+        $this->assertStringContainsString('JBG-2026-0001', $rendered);
+        $this->assertStringContainsString('Hello Existing Requester,', $rendered);
+        $this->assertStringNotContainsString('Hello Booking Test User,', $rendered);
         $this->assertStringContainsString(
             'Your Statement of Account (SOA) is attached as a PDF.',
-            $mail->render()
+            $rendered
         );
 
         $attachment = $mail->attachments()[0];
@@ -675,8 +678,11 @@ class BookingConflictDetectionTest extends TestCase
         $booking = $this->createBooking('rejected', '2026-11-02', '2026-11-02', '08:00', '10:00');
         $mail = new BookingRejected($booking, $this->user, 'Resource unavailable for maintenance.');
 
-        $this->assertStringContainsString('Booking request update', $mail->render());
-        $this->assertStringContainsString('Resource unavailable for maintenance.', $mail->render());
+        $rendered = $mail->render();
+        $this->assertStringContainsString('Booking request update', $rendered);
+        $this->assertStringContainsString('Hello Existing Requester,', $rendered);
+        $this->assertStringNotContainsString('Hello Booking Test User,', $rendered);
+        $this->assertStringContainsString('Resource unavailable for maintenance.', $rendered);
     }
 
     public function test_approval_email_is_sent_to_the_email_entered_for_the_booking(): void

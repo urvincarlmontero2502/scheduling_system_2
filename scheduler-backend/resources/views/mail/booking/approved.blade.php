@@ -18,7 +18,7 @@
                     </tr>
                     <tr>
                         <td style="padding:28px 30px 12px;">
-                            <p style="margin:0 0 14px; font-size:16px;">Hello {{ $user->full_name ?? $user->name ?? 'Requestor' }},</p>
+                            <p style="margin:0 0 14px; font-size:16px;">Hello {{ filled($booking->full_name) ? $booking->full_name : ($user->full_name ?? $user->name ?? 'Requestor') }},</p>
                             <p style="margin:0; color:#475569; font-size:14px; line-height:1.7;">
                                 Your booking request for <strong style="color:#172033;">{{ implode(', ', $soa['resource_names']) }}</strong> has been approved.
                                 Your Statement of Account (SOA) is attached as a PDF. Download or print it to bring to the municipal office for payment—you do not need to visit the barangay to obtain the SOA.

@@ -18,7 +18,7 @@
                     </tr>
                     <tr>
                         <td style="padding:28px 30px 12px;">
-                            <p style="margin:0 0 14px; font-size:16px;">Hello {{ $user->full_name ?? $user->name ?? 'Requestor' }},</p>
+                            <p style="margin:0 0 14px; font-size:16px;">Hello {{ filled($booking->full_name) ? $booking->full_name : ($user->full_name ?? $user->name ?? 'Requestor') }},</p>
                             <p style="margin:0; color:#475569; font-size:14px; line-height:1.7;">
                                 We’re sorry, but your booking request for <strong style="color:#172033;">{{ $resourceName }}</strong> was not approved.
                             </p>
