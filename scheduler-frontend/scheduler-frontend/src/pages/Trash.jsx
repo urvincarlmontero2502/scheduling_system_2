@@ -16,7 +16,7 @@ import { Skeleton } from "../components/Skeleton";
 import { useAuth } from "../context/AuthContext";
 
 function getItemId(item) {
-  return item?.resource_id ?? item?.booking_id ?? item?.user_id ?? item?.id;
+  return item?.booking_id ?? item?.resource_id ?? item?.user_id ?? item?.id;
 }
 
 function formatDate(value) {
