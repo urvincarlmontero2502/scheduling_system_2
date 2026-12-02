@@ -16,6 +16,8 @@ import {
   Building,
   Truck,
   Plus,
+  Filter,
+  ChevronDown,
 } from "lucide-react";
 import * as api from "../api/endpoints";
 import FacilityBookingModal from "../components/FacilityBookingModal";
@@ -329,16 +331,28 @@ export default function Overview() {
           {/*-Search Bar*/}
           <div className="flex w-full flex-col gap-2 sm:flex-row lg:w-auto">
             {mainFilter === "vehicle" && (
-              <select
-                aria-label="Filter vehicles by category"
-                value={vehicleSubFilter}
-                onChange={(event) => setVehicleSubFilter(event.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20 sm:w-44"
-              >
-                <option value="all">All vehicle types</option>
-                <option value="heavy">Heavy machines</option>
-                <option value="service">Service vehicles</option>
-              </select>
+              <div className="relative w-full sm:w-44">
+                <Filter
+                  size={15}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-blue-600"
+                />
+                <select
+                  aria-label="Filter vehicles by category"
+                  value={vehicleSubFilter}
+                  onChange={(event) => setVehicleSubFilter(event.target.value)}
+                  className="h-10 w-full appearance-none rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-9 text-sm font-medium text-slate-700 shadow-sm outline-none transition hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                >
+                  <option value="all">All vehicle types</option>
+                  <option value="heavy">Heavy machines</option>
+                  <option value="service">Service vehicles</option>
+                </select>
+                <ChevronDown
+                  size={15}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+              </div>
             )}
             <div className="relative flex w-full items-center sm:w-64">
               <Search
@@ -350,7 +364,7 @@ export default function Overview() {
                 placeholder="Search resources..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full text-sm py-2 pl-10 pr-3 rounded-lg border border-slate-200 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                className="h-10 w-full rounded-lg border border-slate-200 bg-white py-2 pl-10 pr-3 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
               />
             </div>
           </div>
