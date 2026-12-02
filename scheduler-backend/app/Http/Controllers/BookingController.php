@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Mail\BookingApproved;
 use App\Mail\BookingRejected;
 use App\Models\Approval;
+use App\Models\BookingRemovalRequest;
 use App\Models\BookingRequest;
 use App\Models\Notification;
 use App\Models\Resource;
@@ -343,6 +344,43 @@ class BookingController extends Controller
         );
 
         return response()->json(['message' => 'Booking restored successfully.']);
+    }
+
+    public function forceDelete(Request $request, $id)
+    {
+        $actor = $request->user();
+        if (! $actor || ! $actor->isAdmin()) {
+            return response()->json(['message' => 'Forbidden.'], 403);
+        }
+
+        $bookingId = (int) $id;
+
+        DB::transaction(function () use ($actor, $bookingId) {
+            $booking = BookingRequest::withTrashed()
+                ->where('booking_id', $bookingId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (! $booking->trashed()) {
+                abort(409, 'Move the booking to the Trash Bin before permanently deleting it.');
+            }
+
+            BookingRemovalRequest::where('booking_id', $bookingId)->delete();
+
+            $referenceId = $booking->reference_id ?: '#'.$bookingId;
+            $booking->forceDelete();
+
+            app(ActivityLogger::class)->record(
+                $actor,
+                'booking.permanently_deleted',
+                sprintf('Permanently deleted booking request %s.', $referenceId),
+                'booking',
+                $bookingId,
+                ['reference_id' => $referenceId]
+            );
+        });
+
+        return response()->json(['message' => 'Booking permanently deleted.']);
     }
 
     /*
