@@ -192,7 +192,9 @@ export default function Trash() {
               <stat.icon size={20} />
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-medium text-slate-500">{stat.label}</p>
+              <p className="whitespace-nowrap text-xs font-medium text-slate-500">
+                {stat.label}
+              </p>
               <p className="mt-0.5 text-2xl font-bold leading-none text-slate-900">
                 {loading ? "—" : stat.count}
               </p>
