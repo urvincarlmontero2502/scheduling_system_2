@@ -327,8 +327,20 @@ export default function Overview() {
           </div>
 
           {/*-Search Bar*/}
-          <div className="flex flex-col items-end gap-3 w-full lg:w-auto">
-            <div className="relative w-full lg:w-64 flex items-center">
+          <div className="flex w-full flex-col gap-2 sm:flex-row lg:w-auto">
+            {mainFilter === "vehicle" && (
+              <select
+                aria-label="Filter vehicles by category"
+                value={vehicleSubFilter}
+                onChange={(event) => setVehicleSubFilter(event.target.value)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20 sm:w-44"
+              >
+                <option value="all">All vehicle types</option>
+                <option value="heavy">Heavy machines</option>
+                <option value="service">Service vehicles</option>
+              </select>
+            )}
+            <div className="relative flex w-full items-center sm:w-64">
               <Search
                 size={14}
                 className="absolute left-3 top-[52%] -translate-y-1/2 text-slate-400 pointer-events-none w-4 h-4"
