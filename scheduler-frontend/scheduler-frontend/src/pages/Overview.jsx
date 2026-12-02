@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { formatResourcePrice } from "../utils/resourcePricing";
 import { useAuth } from "../context/AuthContext";
@@ -18,6 +18,7 @@ import {
   Plus,
   Filter,
   ChevronDown,
+  Check,
 } from "lucide-react";
 import * as api from "../api/endpoints";
 import FacilityBookingModal from "../components/FacilityBookingModal";
@@ -34,6 +35,27 @@ function formatCapacity(cap) {
   if (/\bpax$/i.test(cap)) return cap;
   return `${cap} pax`;
 }
+
+const VEHICLE_FILTER_OPTIONS = [
+  {
+    value: "all",
+    label: "All vehicle types",
+    detail: "Show every vehicle",
+    icon: Filter,
+  },
+  {
+    value: "heavy",
+    label: "Heavy machines",
+    detail: "Construction and lifting equipment",
+    icon: Truck,
+  },
+  {
+    value: "service",
+    label: "Service vehicles",
+    detail: "Passenger and municipal vehicles",
+    icon: Car,
+  },
+];
 
 export default function Overview() {
   const { user } = useAuth();
@@ -60,7 +82,50 @@ export default function Overview() {
   // URL-synchronized sub-tab state
   const [mainFilter, setMainFilter] = useTabUrlSync("tab", "all");
   const [vehicleSubFilter, setVehicleSubFilter] = useState("all");
+  const [isVehicleFilterOpen, setIsVehicleFilterOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const vehicleFilterRef = useRef(null);
+  const vehicleFilterButtonRef = useRef(null);
+  const vehicleFilterOptionRefs = useRef([]);
+
+  const selectedVehicleFilter = VEHICLE_FILTER_OPTIONS.find(
+    (option) => option.value === vehicleSubFilter,
+  );
+
+  useEffect(() => {
+    if (!isVehicleFilterOpen) return undefined;
+
+    const closeOnOutsideClick = (event) => {
+      if (!vehicleFilterRef.current?.contains(event.target)) {
+        setIsVehicleFilterOpen(false);
+      }
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") {
+        setIsVehicleFilterOpen(false);
+        vehicleFilterButtonRef.current?.focus();
+      }
+    };
+
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [isVehicleFilterOpen]);
+
+  useEffect(() => {
+    if (!isVehicleFilterOpen) return undefined;
+
+    const selectedIndex = VEHICLE_FILTER_OPTIONS.findIndex(
+      (option) => option.value === vehicleSubFilter,
+    );
+    const focusFrame = window.requestAnimationFrame(() => {
+      vehicleFilterOptionRefs.current[selectedIndex]?.focus();
+    });
+    return () => window.cancelAnimationFrame(focusFrame);
+  }, [isVehicleFilterOpen, vehicleSubFilter]);
 
   useEffect(() => {
     const refreshVisibleDashboard = () => {
@@ -81,6 +146,27 @@ export default function Overview() {
 
   const handleOpenBooking = (resource) => {
     setSelectedResource(resource);
+  };
+
+  const handleVehicleFilterOptionKeyDown = (event, index) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const direction = event.key === "ArrowDown" ? 1 : -1;
+      const nextIndex =
+        (index + direction + VEHICLE_FILTER_OPTIONS.length) %
+        VEHICLE_FILTER_OPTIONS.length;
+      vehicleFilterOptionRefs.current[nextIndex]?.focus();
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const indexToFocus =
+        event.key === "Home" ? 0 : VEHICLE_FILTER_OPTIONS.length - 1;
+      vehicleFilterOptionRefs.current[indexToFocus]?.focus();
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      setVehicleSubFilter(VEHICLE_FILTER_OPTIONS[index].value);
+      setIsVehicleFilterOpen(false);
+      vehicleFilterButtonRef.current?.focus();
+    }
   };
 
   const handleBookingSubmit = (payload) => {
@@ -331,27 +417,119 @@ export default function Overview() {
           {/*-Search Bar*/}
           <div className="flex w-full flex-col gap-2 sm:flex-row lg:w-auto">
             {mainFilter === "vehicle" && (
-              <div className="relative w-full sm:w-44">
-                <Filter
-                  size={15}
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-blue-600"
-                />
-                <select
-                  aria-label="Filter vehicles by category"
-                  value={vehicleSubFilter}
-                  onChange={(event) => setVehicleSubFilter(event.target.value)}
-                  className="h-10 w-full appearance-none rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-9 text-sm font-medium text-slate-700 shadow-sm outline-none transition hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              <div
+                className="relative w-full sm:w-48"
+                ref={vehicleFilterRef}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) {
+                    setIsVehicleFilterOpen(false);
+                  }
+                }}
+              >
+                <button
+                  ref={vehicleFilterButtonRef}
+                  type="button"
+                  aria-label={`Filter vehicles by category: ${selectedVehicleFilter?.label || "All vehicle types"}`}
+                  aria-haspopup="listbox"
+                  aria-expanded={isVehicleFilterOpen}
+                  aria-controls="vehicle-category-options"
+                  onClick={() =>
+                    setIsVehicleFilterOpen((isOpen) => !isOpen)
+                  }
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "ArrowDown" ||
+                      event.key === "ArrowUp"
+                    ) {
+                      event.preventDefault();
+                      setIsVehicleFilterOpen(true);
+                    }
+                  }}
+                  className={`flex h-10 w-full items-center gap-2 rounded-lg border bg-white px-3 text-left shadow-sm transition focus:outline-none focus:ring-2 focus:ring-blue-100 ${
+                    isVehicleFilterOpen
+                      ? "border-blue-500"
+                      : "border-slate-200 hover:border-slate-300"
+                  }`}
                 >
-                  <option value="all">All vehicle types</option>
-                  <option value="heavy">Heavy machines</option>
-                  <option value="service">Service vehicles</option>
-                </select>
-                <ChevronDown
-                  size={15}
-                  aria-hidden="true"
-                  className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
-                />
+                  <Filter
+                    size={15}
+                    aria-hidden="true"
+                    className="shrink-0 text-blue-600"
+                  />
+                  <span className="min-w-0 flex-1 whitespace-nowrap text-[13px] font-medium text-slate-700">
+                    {selectedVehicleFilter?.label || "All vehicle types"}
+                  </span>
+                  <ChevronDown
+                    size={15}
+                    aria-hidden="true"
+                    className={`shrink-0 text-slate-400 transition-transform ${
+                      isVehicleFilterOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+                {isVehicleFilterOpen && (
+                  <div
+                    id="vehicle-category-options"
+                    role="listbox"
+                    aria-label="Vehicle categories"
+                    className="absolute left-0 top-full z-50 mt-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl shadow-slate-900/10 ring-1 ring-black/5"
+                  >
+                    {VEHICLE_FILTER_OPTIONS.map((option, index) => {
+                      const OptionIcon = option.icon;
+                      const isSelected = option.value === vehicleSubFilter;
+                      return (
+                        <button
+                          key={option.value}
+                          ref={(element) => {
+                            vehicleFilterOptionRefs.current[index] = element;
+                          }}
+                          type="button"
+                          role="option"
+                          tabIndex={-1}
+                          aria-selected={isSelected}
+                          onClick={() => {
+                            setVehicleSubFilter(option.value);
+                            setIsVehicleFilterOpen(false);
+                            vehicleFilterButtonRef.current?.focus();
+                          }}
+                          onKeyDown={(event) =>
+                            handleVehicleFilterOptionKeyDown(event, index)
+                          }
+                          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                            isSelected
+                              ? "bg-blue-50 text-blue-800"
+                              : "text-slate-700 hover:bg-slate-50"
+                          }`}
+                        >
+                          <span
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                              isSelected
+                                ? "bg-white text-blue-700"
+                                : "bg-slate-100 text-slate-500"
+                            }`}
+                          >
+                            <OptionIcon size={16} aria-hidden="true" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block whitespace-nowrap text-[13px] font-medium">
+                              {option.label}
+                            </span>
+                            <span className="block whitespace-nowrap text-[10px] text-slate-500">
+                              {option.detail}
+                            </span>
+                          </span>
+                          {isSelected && (
+                            <Check
+                              size={15}
+                              aria-hidden="true"
+                              className="shrink-0 text-blue-700"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
             <div className="relative flex w-full items-center sm:w-64">
