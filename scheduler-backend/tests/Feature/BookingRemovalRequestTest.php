@@ -250,6 +250,49 @@ class BookingRemovalRequestTest extends TestCase
         $this->assertSame(1, BookingRequest::query()->count());
     }
 
+    public function test_admin_can_permanently_delete_a_removed_booking_and_its_removal_requests(): void
+    {
+        $booking = $this->createBooking($this->staff, 'approved');
+        $booking->delete();
+        $removalRequest = BookingRemovalRequest::create([
+            'booking_id' => $booking->booking_id,
+            'requested_by' => $this->staff->user_id,
+            'requester_name' => $this->staff->full_name,
+            'requester_role' => $this->staff->role,
+            'booking_snapshot' => ['booking_id' => $booking->booking_id],
+            'status' => 'approved',
+            'requested_at' => now(),
+        ]);
+        $admin = $this->createUser('admin', 'Poblacion');
+        Sanctum::actingAs($admin);
+
+        $this->deleteJson("/api/bookings/{$booking->booking_id}/force")
+            ->assertOk()
+            ->assertJsonPath('message', 'Booking permanently deleted.');
+
+        $this->assertDatabaseMissing('booking_request', ['booking_id' => $booking->booking_id]);
+        $this->assertDatabaseMissing('booking_removal_requests', [
+            'removal_request_id' => $removalRequest->removal_request_id,
+        ]);
+        $this->assertDatabaseHas('activity_logs', [
+            'action' => 'booking.permanently_deleted',
+            'subject_id' => (string) $booking->booking_id,
+        ]);
+    }
+
+    public function test_permanent_booking_deletion_requires_admin_and_a_removed_booking(): void
+    {
+        $booking = $this->createBooking($this->staff, 'approved');
+
+        Sanctum::actingAs($this->staff);
+        $this->deleteJson("/api/bookings/{$booking->booking_id}/force")->assertForbidden();
+
+        Sanctum::actingAs($this->createUser('admin', 'Poblacion'));
+        $this->deleteJson("/api/bookings/{$booking->booking_id}/force")->assertStatus(409);
+
+        $this->assertDatabaseHas('booking_request', ['booking_id' => $booking->booking_id]);
+    }
+
     public function test_conflicting_pending_or_approved_booking_cannot_be_restored(): void
     {
         $removed = $this->createBooking($this->staff, 'approved');

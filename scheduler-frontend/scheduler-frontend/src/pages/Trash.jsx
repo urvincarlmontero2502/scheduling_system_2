@@ -166,7 +166,7 @@ export default function Trash() {
             tone: "bg-blue-50 text-blue-700",
           },
           {
-            label: "Deleted booking requests",
+            label: "Deleted bookings",
             count: removedBookings.length,
             detail: "Requests available for restoration",
             icon: FileText,
@@ -354,14 +354,14 @@ export default function Trash() {
                 {activeTab === "resources"
                   ? "No deleted resources"
                   : activeTab === "requests"
-                    ? "No deleted booking requests"
+                    ? "No deleted bookings"
                     : "No deleted users"}
               </h3>
               <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-500">
                 {activeTab === "resources"
                   ? "Deleted facilities and vehicles will appear here, where an administrator can restore or permanently remove them."
                   : activeTab === "requests"
-                    ? "Deleted booking requests will appear here and can be restored to the active booking list."
+                    ? "Deleted bookings will appear here and can be restored to the active list."
                     : "Removed accounts will appear here. Restore an account to reinstate access, or permanently delete it along with its booking history."}
               </p>
             </div>
