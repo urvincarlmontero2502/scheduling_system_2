@@ -27,19 +27,24 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Keep Google's reCAPTCHA attribution visible without letting it dominate the UI. */
+/* Keep the reCAPTCHA logo visible and reveal the full badge on hover or focus. */
 .grecaptcha-badge {
   right: 12px !important;
   bottom: 12px !important;
-  transform: scale(0.75);
-  transform-origin: bottom right;
+  width: 70px !important;
+  overflow: hidden !important;
+  transition: width 0.3s ease !important;
+}
+
+.grecaptcha-badge:hover,
+.grecaptcha-badge:focus-within {
+  width: 256px !important;
 }
 
 @media (max-width: 640px) {
   .grecaptcha-badge {
     right: 10px !important;
     bottom: 10px !important;
-    transform: scale(0.65);
   }
 }
 
