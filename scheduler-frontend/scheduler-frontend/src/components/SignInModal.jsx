@@ -283,6 +283,9 @@ export default function SignInModal({
             <ShieldCheck className="text-emerald-600" size={15} />
             Secure access for authorized LGU personnel
           </div>
+          <p className="mt-3 text-center text-[10px] leading-relaxed text-slate-400">
+            This site is protected by reCAPTCHA.
+          </p>
         </section>
       </div>
 
