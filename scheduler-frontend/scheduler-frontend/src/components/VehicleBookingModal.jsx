@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import * as api from "../api/endpoints";
 import { getTodayDateInManila } from "../utils/bookingDates";
+import { findAvailableAlternativeResources } from "../utils/bookingAlternatives";
 import { getBookingResourceIds } from "../utils/bookingResources";
 import {
   calculateHourlyRentalEstimate,
@@ -70,6 +71,7 @@ export default function VehicleBookingModal({
   onSubmit,
   selectedVehicle,
   availableVehicles = [],
+  onSelectVehicle,
   isDirectUse = false,
 }) {
   const [formData, setFormData] = useState({
@@ -121,8 +123,19 @@ export default function VehicleBookingModal({
   }, [isOpen, selectedVehicle?.resource_id, selectedVehicle?.id]);
 
   useEffect(() => {
-    if (!isOpen || !selectedVehicle) return;
-    setSelectedVehicles([selectedVehicle]);
+    if (!isOpen || !selectedVehicle) {
+      if (!isOpen) setSelectedVehicles([]);
+      return;
+    }
+    setSelectedVehicles((current) =>
+      current.some(
+        (vehicle) =>
+          String(vehicle.resource_id || vehicle.id) ===
+          String(selectedVehicle.resource_id || selectedVehicle.id),
+      )
+        ? current
+        : [selectedVehicle],
+    );
     setShowVehiclePicker(false);
     setVehicleToAdd("");
   }, [isOpen, selectedVehicle?.resource_id, selectedVehicle?.id]);
@@ -311,6 +324,40 @@ export default function VehicleBookingModal({
       booking: findVehicleConflict(vehicle, "pending"),
     }))
     .filter(({ booking }) => booking);
+  const alternativeVehicles =
+    approvedVehicleConflicts.length > 0 ||
+    pendingVehicleConflicts.length > 0 ||
+    submitAlternatives.length > 0
+      ? findAvailableAlternativeResources({
+          resources: availableVehicles,
+          bookings,
+          selectedResourceIds: selectedVehicleIds,
+          startDate: formData.start_date,
+          endDate: formData.end_date,
+          startTime: formData.start_time,
+          endTime: formData.end_time,
+        })
+      : [];
+  const serverAlternativeVehicles = submitAlternatives
+    .map((alternative) =>
+      availableVehicles.find(
+        (vehicle) =>
+          String(vehicle.resource_id || vehicle.id) ===
+          String(alternative.resource_id || alternative.id),
+      ),
+    )
+    .filter(Boolean);
+  const suggestedVehicles = [
+    ...alternativeVehicles,
+    ...serverAlternativeVehicles,
+  ].filter(
+    (vehicle, index, vehicles) =>
+      vehicles.findIndex(
+        (other) =>
+          String(other.resource_id || other.id) ===
+          String(vehicle.resource_id || vehicle.id),
+      ) === index,
+  );
   const pendingConflictDetails = [
     ...pendingVehicleConflicts.map(({ vehicle, booking }) => ({
       resource_id: vehicle.resource_id || vehicle.id,
@@ -557,6 +604,31 @@ export default function VehicleBookingModal({
     setSelectedVehicles((current) => [...current, vehicle]);
     setVehicleToAdd("");
     setShowVehiclePicker(false);
+  };
+
+  const selectAlternativeVehicle = (alternative) => {
+    const conflictingVehicle =
+      approvedVehicleConflicts[0]?.vehicle ||
+      pendingVehicleConflicts[0]?.vehicle ||
+      selectedVehicle;
+    const conflictingId = String(
+      conflictingVehicle.resource_id || conflictingVehicle.id,
+    );
+    setSelectedVehicles((current) =>
+      current.map((vehicle) =>
+        String(vehicle.resource_id || vehicle.id) === conflictingId
+          ? alternative
+          : vehicle,
+      ),
+    );
+    if (conflictingId === String(resourceId)) {
+      onSelectVehicle?.(alternative);
+    }
+    setAcceptPendingConflicts(false);
+    setServerPendingConflicts([]);
+    setSubmitError(null);
+    setSubmitAlternatives([]);
+    setSuggestedSlots([]);
   };
 
   const handleRemoveVehicle = (id) => {
@@ -1093,6 +1165,34 @@ export default function VehicleBookingModal({
                 </div>
               </div>
             )}
+            {suggestedVehicles.length > 0 &&
+              (approvedVehicleConflicts.length > 0 ||
+                pendingVehicleConflicts.length > 0 ||
+                submitError) && (
+                <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
+                  <div className="rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2.5">
+                    <p className="text-[10.5px] font-semibold text-ink">
+                      Other available vehicles for the same dates and times
+                    </p>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {suggestedVehicles.map((vehicle) => (
+                        <button
+                          key={vehicle.resource_id || vehicle.id}
+                          type="button"
+                          onClick={() => selectAlternativeVehicle(vehicle)}
+                          className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-100"
+                        >
+                          Use {vehicle.name}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="mt-1 text-[10px] text-steel">
+                      Suggestions match the vehicle type and are checked for
+                      availability at the requested time.
+                    </p>
+                  </div>
+                </div>
+              )}
             {suggestedSlots.length > 0 && (
               <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
                 <p className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-ink">
@@ -1125,21 +1225,6 @@ export default function VehicleBookingModal({
                     <Clock size={13} />
                     {submitError}
                   </p>
-                  {submitAlternatives.length > 0 && (
-                    <div className="mt-1.5">
-                      <p className="text-[10.5px] font-medium text-rose-600">Alternative resources available:</p>
-                      <div className="mt-1 flex flex-wrap gap-1.5">
-                        {submitAlternatives.map((alt) => (
-                          <span
-                            key={alt.resource_id || alt.id}
-                            className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-medium text-rose-800"
-                          >
-                            {alt.name || alt.resource_name || "Resource"}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </div>
               </div>
             )}
