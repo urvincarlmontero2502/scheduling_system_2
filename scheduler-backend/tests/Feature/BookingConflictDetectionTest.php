@@ -15,6 +15,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -148,6 +149,7 @@ class BookingConflictDetectionTest extends TestCase
             $table->string('name');
             $table->string('type');
             $table->string('resource_type')->default('general');
+            $table->string('image')->nullable();
             $table->json('operating_hours')->nullable();
             $table->string('status');
             $table->decimal('price_per_day', 10, 2)->nullable();
@@ -404,6 +406,33 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonPath('confirmed', 0)
             ->assertJsonPath('rejected', 1)
             ->assertJsonPath('total', 2);
+    }
+
+    public function test_booking_endpoints_serialize_vehicle_images(): void
+    {
+        $vehicle = Resource::create([
+            'name' => 'Community Transport Van',
+            'type' => 'vehicle',
+            'status' => 'available',
+            'image' => 'vehicles/community-van.png',
+        ]);
+        DB::table('booking_request')->insert([
+            'user_id' => $this->user->user_id,
+            'resource_id' => $vehicle->resource_id,
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'status' => 'pending',
+        ]);
+        $imageUrl = Storage::disk('assets')->url('vehicles/community-van.png');
+
+        $this->getJson('/api/bookings')
+            ->assertOk()
+            ->assertJsonPath('0.resource_image', $imageUrl)
+            ->assertJsonPath('0.vehicles.0.image_url', $imageUrl);
+
+        $this->getJson('/api/bookings/calendar')
+            ->assertOk()
+            ->assertJsonPath('0.vehicles.0.image_url', $imageUrl);
     }
 
     public function test_calendar_shows_cross_barangay_slots_without_requester_details(): void
