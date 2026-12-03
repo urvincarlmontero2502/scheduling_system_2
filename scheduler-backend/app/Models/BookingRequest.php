@@ -35,6 +35,15 @@ class BookingRequest extends Model
         'special_event_template_id',
         'attendees',
         'priority',
+        'priority_category_id',
+        'activity_title',
+        'priority_score',
+        'priority_document_path',
+        'priority_document_status',
+        'priority_document_due_at',
+        'priority_document_verified_at',
+        'priority_document_verified_by',
+        'priority_decision',
         'reference_id',
     ];
 
@@ -49,6 +58,9 @@ class BookingRequest extends Model
             'deleted_at' => 'datetime',
             'price_per_day' => 'decimal:2',
             'price_per_hour' => 'decimal:2',
+            'priority_score' => 'integer',
+            'priority_document_due_at' => 'datetime',
+            'priority_document_verified_at' => 'datetime',
         ];
     }
 
@@ -95,6 +107,16 @@ class BookingRequest extends Model
     public function approvals()
     {
         return $this->hasMany(Approval::class, 'booking_id', 'booking_id');
+    }
+
+    public function priorityCategory()
+    {
+        return $this->belongsTo(PriorityCategory::class, 'priority_category_id');
+    }
+
+    public function priorityAudits()
+    {
+        return $this->hasMany(BookingPriorityAudit::class, 'booking_id', 'booking_id');
     }
 
     public function notifications()

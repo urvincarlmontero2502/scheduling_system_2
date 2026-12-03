@@ -260,31 +260,18 @@ export default function Resources() {
   };
 
   const handleBookingSubmit = (payload) => {
-    const apiPayload = {
-      resource_id: payload.item_id,
-      resource_ids: payload.resource_ids,
-      start_date: payload.start_date,
-      end_date: payload.end_date,
-      start_time: payload.start_time,
-      end_time: payload.end_time,
-      purpose: payload.purpose,
-      destination: payload.destination || null,
-      full_name: payload.full_name || null,
-      cell_number: payload.cell_number,
-      email: payload.email || null,
-      address: payload.address || null,
-      attendees: payload.attendees ? Number(payload.attendees) : null,
-      priority: payload.priority || "normal",
-    };
-
     return api
-      .createBooking(apiPayload)
+      .createBooking(payload)
       .then((response) => {
         invalidateCache(CACHE_KEYS.HEALTH);
         refetchResources();
         setSelectedResource(null);
         setResourceType(null);
-        toast.success("Booking confirmed.");
+        toast.success(
+          response?.data?.booking?.status === "pending"
+            ? "Booking submitted for document review."
+            : "Booking confirmed.",
+        );
         window.dispatchEvent(new Event("bookingUpdated"));
         return response;
       })
@@ -923,13 +910,7 @@ export default function Resources() {
           setSelectedResource(null);
           setResourceType(null);
         }}
-        onSubmit={(payload) =>
-          handleBookingSubmit({
-            ...payload,
-            _originalResource: selectedResource,
-            resourceName: selectedResource?.name,
-          })
-        }
+        onSubmit={handleBookingSubmit}
         selectedVehicle={selectedResource}
         availableVehicles={resources.filter(
           (resource) => resource.type?.toLowerCase() === "vehicle",
@@ -943,13 +924,7 @@ export default function Resources() {
           setSelectedResource(null);
           setResourceType(null);
         }}
-        onSubmit={(payload) =>
-          handleBookingSubmit({
-            ...payload,
-            _originalResource: selectedResource,
-            resourceName: selectedResource?.name,
-          })
-        }
+        onSubmit={handleBookingSubmit}
         selectedFacility={selectedResource}
         availableFacilities={resources.filter(
           (resource) => resource.type?.toLowerCase() === "facility",

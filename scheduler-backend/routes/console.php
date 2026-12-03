@@ -13,6 +13,11 @@ Schedule::command('bookings:send-reminders')
     ->timezone('Asia/Manila')
     ->withoutOverlapping();
 
+Schedule::command('bookings:expire-emergency-priority-documents')
+    ->everyFifteenMinutes()
+    ->timezone('Asia/Manila')
+    ->withoutOverlapping();
+
 Schedule::command('events:seed-annual')
     ->yearlyOn(1, 1, '00:30')
     ->timezone('Asia/Manila')

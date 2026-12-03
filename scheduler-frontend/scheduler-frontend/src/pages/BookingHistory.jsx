@@ -1207,7 +1207,10 @@ export default function BookingHistory() {
                     <div>
                       <p className="text-xs text-slate-500">Priority</p>
                       <p className="mt-0.5 text-sm font-medium capitalize text-slate-800">
-                        {selectedBooking.priority || "normal"}
+                        {selectedBooking.priority_category?.name ||
+                          selectedBooking.purpose_category ||
+                          "Regular priority"} · score{" "}
+                        {selectedBooking.priority_score ?? 1}
                       </p>
                     </div>
                   </div>

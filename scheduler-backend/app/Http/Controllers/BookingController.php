@@ -8,10 +8,12 @@ use App\Models\Approval;
 use App\Models\BookingRemovalRequest;
 use App\Models\BookingRequest;
 use App\Models\Notification;
+use App\Models\PriorityCategory;
 use App\Models\Resource;
 use App\Models\User;
 use App\Services\ActivityLogger;
 use App\Services\BookingAvailabilityService;
+use App\Services\BookingPriorityService;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Http\Request;
@@ -67,6 +69,8 @@ class BookingController extends Controller
                 'resource',
                 'user',
                 'vehicles',
+                'priorityCategory',
+                'priorityAudits',
             ]);
 
             // Barangay admins only see request details from their barangay.
@@ -117,7 +121,15 @@ class BookingController extends Controller
                     'where_do_you_live' => $b->address ?? 'N/A',
                     'address' => $b->address ?? 'N/A',
                     'destination' => $b->destination,
-                    'purpose' => $b->purpose ?? 'No purpose provided',
+                    'purpose' => $b->priorityCategory?->name ?? $b->purpose ?? 'No purpose provided',
+                    'purpose_category' => $b->priorityCategory?->name,
+                    'priority_category' => $b->priorityCategory ? [
+                        'id' => $b->priorityCategory->id,
+                        'name' => $b->priorityCategory->name,
+                        'tier' => $b->priorityCategory->tier,
+                        'weight' => $b->priorityCategory->weight,
+                    ] : null,
+                    'activity_title' => $b->activity_title,
                     'start_date' => Carbon::parse($b->start_date)->toDateString(),
                     'end_date' => Carbon::parse($b->end_date)->toDateString(),
                     'date' => Carbon::parse($b->start_date)->toDateString().' to '.Carbon::parse($b->end_date)->toDateString(),
@@ -130,6 +142,15 @@ class BookingController extends Controller
                     'is_special_event' => $b->is_special_event ?? false,
                     'attendees' => $b->attendees,
                     'priority' => $b->priority ?? 'normal',
+                    'priority_score' => (int) ($b->priority_score ?? 1),
+                    'priority_document_status' => $b->priority_document_status ?? 'not_required',
+                    'priority_document_due_at' => $b->priority_document_due_at,
+                    'priority_document_verified_at' => $b->priority_document_verified_at,
+                    'priority_decision' => $b->priority_decision,
+                    'priority_alternatives' => $b->priorityAudits
+                        ->whereIn('decision', ['displaced_to_pending', 'verified_conflict_unresolved'])
+                        ->sortByDesc('created_at')
+                        ->first()?->details['schedule_alternatives'] ?? [],
                 ];
             });
 
@@ -431,9 +452,51 @@ class BookingController extends Controller
 
     public function store(Request $request)
     {
+        $priorityDocumentPath = null;
+        $priorityDocumentAssociated = false;
+        $discardPriorityDocument = function () use (&$priorityDocumentPath): void {
+            if (
+                $priorityDocumentPath &&
+                ! Storage::disk('priority_documents')->delete($priorityDocumentPath)
+            ) {
+                Log::warning('Failed to remove an unassociated priority document.', [
+                    'path' => $priorityDocumentPath,
+                ]);
+            }
+        };
+
         try {
+            $request->validate([
+                'priority_category_id' => ['required', 'integer', 'exists:priority_categories,id'],
+            ]);
+            $category = PriorityCategory::query()
+                ->where('is_active', true)
+                ->find($request->input('priority_category_id'));
+            if (! $category) {
+                throw ValidationException::withMessages([
+                    'priority_category_id' => ['Select an active purpose category.'],
+                ]);
+            }
+
+            $user = $request->user();
+            if (! $user) {
+                return response()->json(['message' => 'Unauthenticated.'], 401);
+            }
+            if ($category->requires_document && ! $request->hasFile('priority_document')) {
+                app(BookingPriorityService::class)->recordMissingDocumentSelection($user, $category);
+                throw ValidationException::withMessages([
+                    'priority_document' => ['A supporting document is required for this purpose category.'],
+                ]);
+            }
+
             $minimumBookingDate = now('Asia/Manila')->toDateString();
+            $documentRules = $category->allows_document
+                ? ['nullable', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:10240']
+                : ['prohibited'];
             $validated = $request->validate([
+                'priority_category_id' => ['required', 'integer', 'exists:priority_categories,id'],
+                'activity_title' => ['nullable', 'string', 'max:255'],
+                'priority_document' => $documentRules,
                 'resource_id' => [
                     'nullable',
                     'exists:resources,resource_id',
@@ -500,6 +563,9 @@ class BookingController extends Controller
 
                 'status' => ['prohibited'],
                 'accept_pending_conflicts' => ['prohibited'],
+                'priority_document_status' => ['prohibited'],
+                'priority_document_verified_at' => ['prohibited'],
+                'priority_document_verified_by' => ['prohibited'],
 
                 'attendees' => [
                     'nullable',
@@ -507,10 +573,6 @@ class BookingController extends Controller
                     'min:1',
                 ],
 
-                'priority' => [
-                    'nullable',
-                    'in:normal,high',
-                ],
             ]);
 
             if (
@@ -528,11 +590,6 @@ class BookingController extends Controller
                     $validated[$timeField] = Carbon::parse('2000-01-01 '.$validated[$timeField])
                         ->format('H:i:s');
                 }
-            }
-
-            $user = $request->user();
-            if (! $user) {
-                return response()->json(['message' => 'Unauthenticated.'], 401);
             }
 
             /*
@@ -598,7 +655,17 @@ class BookingController extends Controller
             |--------------------------------------------------------------------------
             */
 
-            $result = DB::transaction(function () use ($user, $validated, $resourceId, $resourceIds) {
+            $priorityService = app(BookingPriorityService::class);
+            $result = DB::transaction(function () use (
+                $user,
+                $validated,
+                $resourceId,
+                $resourceIds,
+                $category,
+                $priorityService,
+                $request,
+                &$priorityDocumentPath
+            ) {
                 $lockedResources = Resource::whereIn('resource_id', $resourceIds)
                     ->orderBy('resource_id')
                     ->lockForUpdate()
@@ -661,50 +728,115 @@ class BookingController extends Controller
                     $validated['end_time'] ?? null,
                     null
                 );
+
+                $persistBooking = function (string $status, string $decision) use (
+                    $user,
+                    $validated,
+                    $resourceId,
+                    $category,
+                    $priorityService,
+                    $request,
+                    $selectedResources,
+                    $resource,
+                    &$priorityDocumentPath
+                ): BookingRequest {
+                    if ($request->hasFile('priority_document')) {
+                        $priorityDocumentPath = $request->file('priority_document')
+                            ->store('booking-priority-documents', 'priority_documents');
+                        if (! $priorityDocumentPath) {
+                            throw new \RuntimeException('The priority document could not be stored.');
+                        }
+                    }
+
+                    $documentStatus = $category->requires_document
+                        ? 'pending'
+                        : ($priorityDocumentPath ? 'optional_uploaded' : 'not_required');
+                    $documentDueAt = $category->slug === 'emergency-response'
+                        ? Carbon::now('Asia/Manila')->addHours(24)
+                        : null;
+                    $priorityScore = $priorityService->scoreFor(
+                        $category,
+                        $documentStatus,
+                        $documentDueAt,
+                        null
+                    );
+
+                    $booking = BookingRequest::create([
+                        'user_id' => $user->user_id,
+                        'resource_id' => $resourceId,
+                        'full_name' => $validated['full_name'] ?? $user->full_name,
+                        'purpose' => $category->name,
+                        'destination' => $validated['destination'] ?? null,
+                        'price_per_day' => $resource?->type === 'facility'
+                            ? $resource->price_per_day
+                            : null,
+                        'price_per_hour' => $resource?->type === 'vehicle'
+                            ? $resource->price_per_hour
+                            : null,
+                        'start_date' => $validated['start_date'],
+                        'end_date' => $validated['end_date'],
+                        'start_time' => $validated['start_time'] ?? null,
+                        'end_time' => $validated['end_time'] ?? null,
+                        'cell_number' => $validated['cell_number'] ?? null,
+                        'address' => $validated['address'] ?? null,
+                        'email' => ($validated['email'] ?? null) ?: ($user->email ?? 'N/A'),
+                        'status' => $status,
+                        'attendees' => $validated['attendees'] ?? null,
+                        'priority' => 'normal',
+                        'priority_category_id' => $category->id,
+                        'activity_title' => $validated['activity_title'] ?? null,
+                        'priority_score' => $priorityScore,
+                        'priority_document_path' => $priorityDocumentPath,
+                        'priority_document_status' => $documentStatus,
+                        'priority_document_due_at' => $documentDueAt,
+                        'priority_decision' => $decision,
+                    ]);
+
+                    if (strtolower($resource->type) === 'vehicle') {
+                        $vehicleRates = $selectedResources->mapWithKeys(fn ($vehicle) => [
+                            $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
+                        ])->all();
+                        $booking->vehicles()->sync($vehicleRates);
+                    }
+
+                    $referenceId = 'JBG-'.date('Y').'-'.str_pad($booking->booking_id, 4, '0', STR_PAD_LEFT);
+                    $booking->update(['reference_id' => $referenceId]);
+                    $priorityService->recordDecision($booking, $decision, $user, [
+                        'priority_score' => $priorityScore,
+                        'document_due_at' => $documentDueAt?->toIso8601String(),
+                    ]);
+
+                    return $booking;
+                };
+
                 if ($conflicts !== []) {
+                    if ($category->tier <= 2 && $category->weight > $priorityService->regularWeight()) {
+                        $booking = $persistBooking('pending', 'awaiting_priority_document_verification');
+
+                        return [
+                            'booking' => $booking,
+                            'resources' => $selectedResources,
+                            'awaiting_priority_verification' => true,
+                            'conflicts' => $conflicts,
+                        ];
+                    }
+
                     return [
                         'conflicts' => $conflicts,
                         'resources' => $lockedResources,
                     ];
                 }
 
-                $booking = BookingRequest::create([
-                    'user_id' => $user->user_id,
-                    'resource_id' => $resourceId,
-                    'full_name' => $validated['full_name'] ?? $user->full_name,
-                    'purpose' => $validated['purpose'] ?? null,
-                    'destination' => $validated['destination'] ?? null,
-                    'price_per_day' => $resource?->type === 'facility'
-                        ? $resource->price_per_day
-                        : null,
-                    'price_per_hour' => $resource?->type === 'vehicle'
-                        ? $resource->price_per_hour
-                        : null,
-                    'start_date' => $validated['start_date'],
-                    'end_date' => $validated['end_date'],
-                    'start_time' => $validated['start_time'] ?? null,
-                    'end_time' => $validated['end_time'] ?? null,
-                    'cell_number' => $validated['cell_number'] ?? null,
-                    'address' => $validated['address'] ?? null,
-                    'email' => ($validated['email'] ?? null) ?: ($user->email ?? 'N/A'),
-                    'status' => 'confirmed',
-                    'attendees' => $validated['attendees'] ?? null,
-                    'priority' => $validated['priority'] ?? 'normal',
-                ]);
-
-                if (strtolower($resource->type) === 'vehicle') {
-                    $vehicleRates = $selectedResources->mapWithKeys(fn ($vehicle) => [
-                        $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
-                    ])->all();
-                    $booking->vehicles()->sync($vehicleRates);
-                }
-
-                // Generate human-readable reference ID: JBG-YYYY-NNNN
-                $referenceId = 'JBG-'.date('Y').'-'.str_pad($booking->booking_id, 4, '0', STR_PAD_LEFT);
-                $booking->update(['reference_id' => $referenceId]);
+                $documentDecision = $category->requires_document
+                    ? ($category->slug === 'emergency-response'
+                        ? 'provisional_emergency_confirmation'
+                        : 'confirmed_regular_priority_pending_verification')
+                    : 'confirmed_by_category';
+                $booking = $persistBooking('confirmed', $documentDecision);
 
                 return ['booking' => $booking, 'resources' => $selectedResources];
             });
+            $priorityDocumentAssociated = isset($result['booking']);
             if (isset($result['response'])) {
                 return $result['response'];
             }
@@ -753,6 +885,72 @@ class BookingController extends Controller
                     $validated['start_time'] ?? null,
                     $validated['end_time'] ?? null
                 );
+            }
+            if (isset($result['awaiting_priority_verification'])) {
+                $booking = $result['booking']->load(['resource', 'user', 'vehicles', 'priorityCategory']);
+                $selectedResources = $result['resources'];
+                $resourceName = implode(', ', $selectedResources->pluck('name')->all());
+                $alternatives = $this->findAvailableTimeSuggestions(
+                    $resourceIds,
+                    $validated['start_date'],
+                    $validated['end_date'],
+                    $validated['start_time'] ?? null,
+                    $validated['end_time'] ?? null,
+                    $resourceIds
+                );
+
+                foreach (User::query()->where('role', 'admin')->get() as $admin) {
+                    Notification::create([
+                        'booking_id' => $booking->booking_id,
+                        'user_id' => $admin->user_id,
+                        'type' => 'PRIORITY_DOCUMENT_REVIEW',
+                        'title' => 'Priority document review required',
+                        'message' => "{$booking->full_name} submitted a {$category->name} booking that conflicts with a confirmed booking.",
+                        'is_read' => false,
+                    ]);
+                }
+
+                Notification::create([
+                    'booking_id' => $booking->booking_id,
+                    'user_id' => $user->user_id,
+                    'type' => 'BOOKING_PENDING_PRIORITY_REVIEW',
+                    'title' => 'Booking pending document review',
+                    'message' => "Your request for '{$resourceName}' conflicts with a confirmed booking. It will remain pending until an administrator verifies the required document.",
+                    'is_read' => false,
+                ]);
+
+                app(ActivityLogger::class)->record(
+                    $user,
+                    'booking.priority_document_pending',
+                    sprintf(
+                        'Created pending booking #%d for priority document review.',
+                        $booking->booking_id
+                    ),
+                    'booking',
+                    $booking->booking_id,
+                    [
+                        'category' => $category->name,
+                        'document_status' => $booking->priority_document_status,
+                        'decision' => $booking->priority_decision,
+                    ]
+                );
+
+                return response()->json([
+                    'message' => 'Your booking is pending document verification because the selected time conflicts with a confirmed booking.',
+                    'booking' => $booking,
+                    'priority_score' => $booking->priority_score,
+                    'priority_document_status' => $booking->priority_document_status,
+                    'suggestions' => $alternatives,
+                    'alternatives' => $alternatives,
+                    'recommendations' => $this->resourceRecommendations(
+                        $alternatives,
+                        $resourceId,
+                        $validated['start_date'],
+                        $validated['end_date'],
+                        $validated['start_time'] ?? null,
+                        $validated['end_time'] ?? null
+                    ),
+                ], 202);
             }
             if (isset($result['conflicts'])) {
                 return $this->bookingConflictResponse(
@@ -837,8 +1035,14 @@ class BookingController extends Controller
                 201
             );
         } catch (ValidationException $e) {
+            if (! $priorityDocumentAssociated) {
+                $discardPriorityDocument();
+            }
             throw $e;
         } catch (Exception $e) {
+            if (! $priorityDocumentAssociated) {
+                $discardPriorityDocument();
+            }
             Log::error('Failed to create booking: '.$e->getMessage());
 
             return response()->json(['message' => 'Failed to create booking. Please try again.'], 500);

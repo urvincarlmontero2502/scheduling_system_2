@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\BookingRequest;
 use App\Models\Resource;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 
 class BookingAvailabilityService
 {
@@ -65,6 +66,64 @@ class BookingAvailabilityService
         }
 
         return null;
+    }
+
+    /**
+     * Return every confirmed booking that overlaps the requested interval.
+     *
+     * @return Collection<int, BookingRequest>
+     */
+    public function findConfirmedConflicts(
+        int $resourceId,
+        string $startDate,
+        string $endDate,
+        ?string $startTime,
+        ?string $endTime,
+        ?int $excludeBookingId = null,
+        ?int $bufferMinutes = null,
+    ): Collection {
+        $resource = Resource::withTrashed()->find($resourceId);
+        if (! $resource) {
+            return collect();
+        }
+
+        $bufferMinutes ??= (int) ($resource->buffer_minutes ?? 30);
+        $bufferDays = intdiv($bufferMinutes, 1440) + ($bufferMinutes > 0 ? 1 : 0);
+        [$requestedStart, $requestedEnd] = $this->dateTimeRange(
+            $startDate,
+            $endDate,
+            $startTime,
+            $endTime
+        );
+
+        $candidates = BookingRequest::query()
+            ->where('status', 'confirmed')
+            ->where(function ($query) use ($resourceId) {
+                $query->where('resource_id', $resourceId)
+                    ->orWhereHas('vehicles', fn ($vehicles) => $vehicles
+                        ->where('resources.resource_id', $resourceId));
+            })
+            ->whereDate('start_date', '<=', Carbon::parse($endDate)->addDays($bufferDays)->toDateString())
+            ->whereDate('end_date', '>=', Carbon::parse($startDate)->subDays($bufferDays)->toDateString())
+            ->when(
+                $excludeBookingId !== null,
+                fn ($query) => $query->where('booking_id', '!=', $excludeBookingId)
+            )
+            ->orderBy('start_date')
+            ->orderBy('start_time')
+            ->get();
+
+        return $candidates->filter(function (BookingRequest $booking) use ($requestedStart, $requestedEnd, $bufferMinutes): bool {
+            [$existingStart, $existingEnd] = $this->dateTimeRange(
+                Carbon::parse($booking->start_date)->toDateString(),
+                Carbon::parse($booking->end_date)->toDateString(),
+                $booking->start_time,
+                $booking->end_time
+            );
+
+            return $existingStart->copy()->subMinutes($bufferMinutes)->lt($requestedEnd)
+                && $existingEnd->copy()->addMinutes($bufferMinutes)->gt($requestedStart);
+        })->unique('booking_id')->values();
     }
 
     /**
