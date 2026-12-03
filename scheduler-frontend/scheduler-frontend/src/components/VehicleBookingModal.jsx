@@ -589,7 +589,7 @@ export default function VehicleBookingModal({
             <span className="absolute bottom-[1px] left-1/2 flex -translate-x-1/2 items-center gap-0.5">
               {st.specialEvent && (
                 <span
-                  className="h-1.5 w-1.5 rounded-full bg-purple-600 ring-1 ring-white"
+                  className="h-1 w-1 rounded-full bg-purple-600 ring-1 ring-white"
                   title="Special event"
                 />
               )}
