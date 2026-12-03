@@ -402,7 +402,6 @@ export default function VehicleBookingModal({
 
   const selectPriorityCategory = (category) => {
     update("priority_category_id", category.id);
-    setPriorityDocument(null);
   };
 
   const submitRecommendation = (recommendation) => {
