@@ -1051,7 +1051,7 @@ export default function VehicleBookingModal({
                 </label>
                 {renderCalendarGrid()}
                 <p className="mt-1 text-[10.5px] text-steel">
-                  Past dates are unavailable. Select today or a future date.
+                  Past dates are unavailable. Dots mark reservation dates; availability is checked for your selected times.
                 </p>
                 <div className="mt-2 grid grid-cols-2 gap-2 rounded-md border border-line bg-paper p-2 text-[11px]">
                   <div>
