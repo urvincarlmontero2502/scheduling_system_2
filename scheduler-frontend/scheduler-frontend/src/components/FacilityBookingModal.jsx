@@ -95,6 +95,8 @@ export default function FacilityBookingModal({
   });
   const [priorityCategories, setPriorityCategories] = useState([]);
   const [priorityCategoriesError, setPriorityCategoriesError] = useState("");
+  const [priorityCategoriesLoading, setPriorityCategoriesLoading] = useState(false);
+  const [priorityCategoriesRetryKey, setPriorityCategoriesRetryKey] = useState(0);
   const [currentMonthDate, setCurrentMonthDate] = useState(new Date());
   const [submitting, setSubmitting] = useState(false);
   const [bookings, setBookings] = useState([]);
@@ -113,27 +115,37 @@ export default function FacilityBookingModal({
   useEffect(() => {
     if (!isOpen) return undefined;
     let active = true;
+    setPriorityCategoriesLoading(true);
+    setPriorityCategoriesError("");
     api
       .fetchPriorityCategories("facility")
       .then((response) => {
         if (active) {
-          setPriorityCategories(
-            Array.isArray(response.data) ? response.data : [],
-          );
-          setPriorityCategoriesError("");
+          if (!Array.isArray(response.data)) {
+            setPriorityCategories([]);
+            setPriorityCategoriesError(
+              "The server returned an invalid purpose category list.",
+            );
+            return;
+          }
+          setPriorityCategories(response.data);
         }
       })
       .catch(() => {
         if (active) {
+          setPriorityCategories([]);
           setPriorityCategoriesError(
-            "Could not load purpose categories. Close and reopen the form to try again.",
+            "Could not load purpose categories.",
           );
         }
+      })
+      .finally(() => {
+        if (active) setPriorityCategoriesLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [isOpen]);
+  }, [isOpen, priorityCategoriesRetryKey]);
 
   const resourceImages = selectedFacility?.images?.length
     ? selectedFacility.images
@@ -899,12 +911,12 @@ export default function FacilityBookingModal({
                   categories={priorityCategories}
                   value={formData.priority_category_id}
                   onChange={selectPriorityCategory}
+                  loading={priorityCategoriesLoading}
+                  error={priorityCategoriesError}
+                  onRetry={() =>
+                    setPriorityCategoriesRetryKey((current) => current + 1)
+                  }
                 />
-                {priorityCategoriesError && (
-                  <p role="alert" className="text-[11px] text-rose-700">
-                    {priorityCategoriesError}
-                  </p>
-                )}
                 {selectedPriorityCategory && (
                   <p className="text-[10.5px] leading-relaxed text-steel">
                     {selectedPriorityCategory.description}
