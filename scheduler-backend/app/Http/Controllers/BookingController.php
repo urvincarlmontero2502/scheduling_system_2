@@ -482,12 +482,6 @@ class BookingController extends Controller
             if (! $user) {
                 return response()->json(['message' => 'Unauthenticated.'], 401);
             }
-            if ($category->requires_document && ! $request->hasFile('priority_document')) {
-                app(BookingPriorityService::class)->recordMissingDocumentSelection($user, $category);
-                throw ValidationException::withMessages([
-                    'priority_document' => ['A supporting document is required for this purpose category.'],
-                ]);
-            }
 
             $minimumBookingDate = now('Asia/Manila')->toDateString();
             $documentRules = $category->allows_document
@@ -631,6 +625,14 @@ class BookingController extends Controller
                 ]);
             }
 
+            $this->validatePriorityCategoryAppliesToResources($category, $selectedResources);
+            if ($category->requires_document && ! $request->hasFile('priority_document')) {
+                app(BookingPriorityService::class)->recordMissingDocumentSelection($user, $category);
+                throw ValidationException::withMessages([
+                    'priority_document' => ['A supporting document is required for this purpose category.'],
+                ]);
+            }
+
             // --- Capacity Matching ---
             // If the user specified an attendee count, validate it against
             // the resource capacity (facilities only).
@@ -691,6 +693,8 @@ class BookingController extends Controller
                         'errors' => ['resource_ids' => ['Only utility vehicles may be requested together.']],
                     ], 422)];
                 }
+
+                $this->validatePriorityCategoryAppliesToResources($category, $selectedResources);
 
                 $maintenanceResources = $selectedResources
                     ->filter(fn ($selectedResource) => $selectedResource->status !== 'available')
@@ -1046,6 +1050,25 @@ class BookingController extends Controller
             Log::error('Failed to create booking: '.$e->getMessage());
 
             return response()->json(['message' => 'Failed to create booking. Please try again.'], 500);
+        }
+    }
+
+    /**
+     * @param  iterable<resource>  $resources
+     */
+    private function validatePriorityCategoryAppliesToResources(
+        PriorityCategory $category,
+        iterable $resources,
+    ): void {
+        $isVehicleBooking = collect($resources)->contains(
+            fn (Resource $resource): bool => strtolower($resource->type) === 'vehicle'
+        );
+        $bookingType = $isVehicleBooking ? 'vehicle' : 'facility';
+
+        if ($category->applies_to !== 'all' && $category->applies_to !== $bookingType) {
+            throw ValidationException::withMessages([
+                'priority_category_id' => ['This purpose category does not apply to the selected resource type.'],
+            ]);
         }
     }
 

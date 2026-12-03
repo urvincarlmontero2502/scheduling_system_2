@@ -114,7 +114,7 @@ export default function FacilityBookingModal({
     if (!isOpen) return undefined;
     let active = true;
     api
-      .fetchPriorityCategories()
+      .fetchPriorityCategories("facility")
       .then((response) => {
         if (active) {
           setPriorityCategories(

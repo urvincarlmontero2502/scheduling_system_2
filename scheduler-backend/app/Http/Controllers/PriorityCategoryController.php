@@ -9,11 +9,21 @@ use Illuminate\Http\Request;
 
 class PriorityCategoryController extends Controller
 {
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
+        $validated = $request->validate([
+            'resource_type' => ['sometimes', 'required', 'in:facility,vehicle'],
+        ]);
+
+        $query = PriorityCategory::query()
+            ->where('is_active', true);
+
+        if (isset($validated['resource_type'])) {
+            $query->whereIn('applies_to', ['all', $validated['resource_type']]);
+        }
+
         return response()->json(
-            PriorityCategory::query()
-                ->where('is_active', true)
+            $query
                 ->orderBy('tier')
                 ->orderBy('sort_order')
                 ->get()
