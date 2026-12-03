@@ -107,8 +107,18 @@ export const forceDeleteUser = (userId) =>
 export const fetchSpecialEventTemplates = () => client.get("/special-events");
 const invalidateSpecialEventCaches = () => {
   invalidateCache(CACHE_KEYS.BOOKINGS, false);
+  invalidateCache(CACHE_KEYS.CALENDAR_BOOKINGS, false);
   invalidateCache(CACHE_KEYS.SPECIAL_EVENTS, false);
   window.dispatchEvent(new Event("cacheInvalidated"));
+};
+export const fetchSpecialEventMoveSources = () =>
+  client.get("/admin/special-events/move/sources");
+export const previewSpecialEventMove = (payload) =>
+  client.post("/admin/special-events/move/preview", payload);
+export const applySpecialEventMove = async (payload) => {
+  const response = await client.post("/admin/special-events/move", payload);
+  invalidateSpecialEventCaches();
+  return response;
 };
 export const createSpecialEventTemplate = async (payload) => {
   const response = await client.post("/special-events", payload);

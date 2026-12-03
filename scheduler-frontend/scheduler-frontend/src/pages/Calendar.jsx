@@ -17,6 +17,7 @@ import { useToast } from "../components/Toast";
 import BookingDetailModal from "../components/BookingDetailModal";
 import CalendarBookingGroupModal from "../components/CalendarBookingGroupModal";
 import SpecialEventsEditorModal from "../components/SpecialEventsEditorModal";
+import SpecialEventsMoveModal from "../components/SpecialEventsMoveModal";
 import { invalidateCache, CACHE_KEYS } from "../utils/cache";
 import {
   isRecurringSpecialEventDate,
@@ -288,6 +289,7 @@ export default function CalendarView() {
 
   const [currentDate, setCurrentDate] = useState(new Date());
   const [specialEventsEditorOpen, setSpecialEventsEditorOpen] = useState(false);
+  const [specialEventsMoveOpen, setSpecialEventsMoveOpen] = useState(false);
   const [isYearView, setIsYearView] = useState(false);
   const [yearViewFilter, setYearViewFilter] = useState("all");
   const scrollContainerRef = useRef(null);
@@ -1022,13 +1024,22 @@ export default function CalendarView() {
                         <Sparkles size={13} /> Special Events & Resources
                         </h4>
                         {user?.role === "admin" && (
-                          <button
-                            type="button"
-                            onClick={() => setSpecialEventsEditorOpen(true)}
-                            className="rounded-md border border-purple-200 bg-white px-2 py-1 text-[10px] font-semibold text-purple-800 transition hover:bg-purple-100"
-                          >
-                            Edit
-                          </button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setSpecialEventsEditorOpen(true)}
+                              className="rounded-md border border-purple-200 bg-white px-2 py-1 text-[10px] font-semibold text-purple-800 transition hover:bg-purple-100"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSpecialEventsMoveOpen(true)}
+                              className="rounded-md border border-purple-200 bg-white px-2 py-1 text-[10px] font-semibold text-purple-800 transition hover:bg-purple-100"
+                            >
+                              Move
+                            </button>
+                          </div>
                         )}
                       </div>
                       {specialEventsGrouped.length === 0 ? (
@@ -1097,6 +1108,12 @@ export default function CalendarView() {
         <SpecialEventsEditorModal
           open={specialEventsEditorOpen}
           onClose={() => setSpecialEventsEditorOpen(false)}
+        />
+      )}
+      {user?.role === "admin" && (
+        <SpecialEventsMoveModal
+          open={specialEventsMoveOpen}
+          onClose={() => setSpecialEventsMoveOpen(false)}
         />
       )}
     </div>

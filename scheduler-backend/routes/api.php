@@ -10,6 +10,7 @@ use App\Http\Controllers\PriorityCategoryController;
 use App\Http\Controllers\RegistrationController;
 use App\Http\Controllers\ResourceController;
 use App\Http\Controllers\ResourceReportController;
+use App\Http\Controllers\SpecialEventMoveController;
 use App\Http\Controllers\SpecialEventTemplateController;
 use App\Http\Controllers\SystemSettingsController;
 use App\Http\Controllers\UploadController;
@@ -260,6 +261,13 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware('admin');
 
     // Bookings
+    Route::get('/admin/special-events/move/sources', [SpecialEventMoveController::class, 'sources'])
+        ->middleware('admin');
+    Route::post('/admin/special-events/move/preview', [SpecialEventMoveController::class, 'preview'])
+        ->middleware('admin');
+    Route::post('/admin/special-events/move', [SpecialEventMoveController::class, 'apply'])
+        ->middleware('admin');
+
     Route::get('/special-events', [SpecialEventTemplateController::class, 'index']);
     Route::post('/special-events', [SpecialEventTemplateController::class, 'store'])
         ->middleware('admin');

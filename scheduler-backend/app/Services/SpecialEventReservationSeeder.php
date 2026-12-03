@@ -41,6 +41,12 @@ class SpecialEventReservationSeeder
         }
 
         if ($replaceUpcoming) {
+            if (Schema::hasTable('special_event_moves')) {
+                DB::table('special_event_moves')
+                    ->where('template_id', $template->id)
+                    ->delete();
+            }
+
             DB::table('booking_request')
                 ->where('special_event_template_id', $template->id)
                 ->where('start_date', '>=', now('Asia/Manila')->toDateString())
@@ -50,6 +56,17 @@ class SpecialEventReservationSeeder
         $resourceIds = array_values(array_unique(array_map('intval', $template->resource_ids ?? [])));
         if ($resourceIds === []) {
             return;
+        }
+
+        $movedSlots = [];
+        if (Schema::hasTable('special_event_moves')) {
+            $movedSlots = DB::table('special_event_moves')
+                ->where('template_id', $template->id)
+                ->get(['original_resource_id', 'original_date'])
+                ->mapWithKeys(fn (object $move): array => [
+                    $move->original_resource_id.'|'.$move->original_date => true,
+                ])
+                ->all();
         }
 
         $currentYear = now('Asia/Manila')->year;
@@ -62,6 +79,10 @@ class SpecialEventReservationSeeder
             foreach (CarbonPeriod::create($start, $end) as $date) {
                 $day = $date->toDateString();
                 foreach ($resourceIds as $resourceId) {
+                    if (isset($movedSlots[$resourceId.'|'.$day])) {
+                        continue;
+                    }
+
                     $existing = DB::table('booking_request')
                         ->where('resource_id', $resourceId)
                         ->where('start_date', $day)

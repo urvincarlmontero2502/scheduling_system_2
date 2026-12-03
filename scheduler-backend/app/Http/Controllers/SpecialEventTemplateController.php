@@ -8,6 +8,7 @@ use App\Services\SpecialEventReservationSeeder;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 class SpecialEventTemplateController extends Controller
@@ -65,6 +66,12 @@ class SpecialEventTemplateController extends Controller
             $template = SpecialEventTemplate::query()
                 ->lockForUpdate()
                 ->findOrFail($specialEvent);
+
+            if (Schema::hasTable('special_event_moves')) {
+                DB::table('special_event_moves')
+                    ->where('template_id', $template->id)
+                    ->delete();
+            }
 
             DB::table('booking_request')
                 ->where('special_event_template_id', $template->id)
