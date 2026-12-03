@@ -3,11 +3,13 @@
 namespace App\Http\Controllers;
 
 use App\Models\Resource;
+use App\Models\ResourceBlockedPeriod;
 use App\Services\ActivityLogger;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class ResourceController extends Controller
 {
@@ -28,6 +30,9 @@ class ResourceController extends Controller
             'resource_id' => $resource->resource_id,
             'name' => $resource->name,
             'type' => $resource->type,
+            'resource_type' => $resource->resource_type,
+            'operating_hours' => $resource->operating_hours,
+            'blocked_periods' => $this->blockedPeriodsForResource($resource),
             'image' => $imageUrls[0] ?? null,
             'image_url' => $imageUrls[0] ?? null,
             'images' => $imageUrls,
@@ -70,6 +75,12 @@ class ResourceController extends Controller
                 'resources.buffer_minutes',
             ];
 
+            if (Schema::hasColumn('resources', 'resource_type')) {
+                $columns[] = 'resources.resource_type';
+            }
+            if (Schema::hasColumn('resources', 'operating_hours')) {
+                $columns[] = 'resources.operating_hours';
+            }
             if (Schema::hasColumn('resources', 'price_per_day')) {
                 $columns[] = 'resources.price_per_day';
             }
@@ -86,6 +97,9 @@ class ResourceController extends Controller
             }
 
             $query = Resource::query()->select($columns);
+            if (Schema::hasTable('resource_blocked_periods')) {
+                $query->with('blockedPeriods');
+            }
 
             if ($request->has('type')) {
                 $query->where('resources.type', $request->query('type'));
@@ -120,6 +134,9 @@ class ResourceController extends Controller
                     'resource_id' => $r->resource_id,
                     'name' => $r->name,
                     'type' => $r->type,
+                    'resource_type' => $r->resource_type,
+                    'operating_hours' => $r->operating_hours,
+                    'blocked_periods' => $this->blockedPeriodsForResource($r),
                     'image' => $imageUrls[0] ?? null,
                     'image_url' => $imageUrls[0] ?? null,
                     'images' => $imageUrls,
@@ -158,6 +175,12 @@ class ResourceController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'type' => ['required', 'in:facility,vehicle'],
+            'resource_type' => ['nullable', 'string', 'max:100'],
+            'operating_hours' => ['nullable', 'array'],
+            'operating_hours.*' => ['nullable', 'array'],
+            'operating_hours.*.open' => ['nullable', 'date_format:H:i'],
+            'operating_hours.*.close' => ['nullable', 'date_format:H:i'],
+            'operating_hours.*.closed' => ['nullable', 'boolean'],
             'description' => ['nullable', 'string'],
             'buffer_minutes' => ['required', 'integer', 'min:0'],
             'price_per_day' => ['nullable', 'numeric', 'min:0', 'max:99999999.99', 'decimal:0,2'],
@@ -169,11 +192,14 @@ class ResourceController extends Controller
             'images' => ['sometimes', 'array', 'max:3'],
             'images.*' => ['image', 'max:10240'],
         ]);
+        $operatingHours = $this->normalizeOperatingHours($validated['operating_hours'] ?? null);
 
         // Create the parent resource record first so we have the resource_id
         $resource = Resource::create([
             'name' => $validated['name'],
             'type' => $validated['type'],
+            'resource_type' => ($validated['resource_type'] ?? null) ?: Str::slug($validated['name']),
+            'operating_hours' => $operatingHours,
             'description' => $validated['description'] ?? null,
             'buffer_minutes' => $validated['buffer_minutes'] ?? 30,
             'price_per_day' => $validated['type'] === 'facility'
@@ -228,6 +254,12 @@ class ResourceController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'type' => ['required', 'in:facility,vehicle'],
+            'resource_type' => ['nullable', 'string', 'max:100'],
+            'operating_hours' => ['nullable', 'array'],
+            'operating_hours.*' => ['nullable', 'array'],
+            'operating_hours.*.open' => ['nullable', 'date_format:H:i'],
+            'operating_hours.*.close' => ['nullable', 'date_format:H:i'],
+            'operating_hours.*.closed' => ['nullable', 'boolean'],
             'description' => ['nullable', 'string'],
             'buffer_minutes' => ['required', 'integer', 'min:0'],
             'price_per_day' => ['nullable', 'numeric', 'min:0', 'max:99999999.99', 'decimal:0,2'],
@@ -240,6 +272,9 @@ class ResourceController extends Controller
             'images' => ['sometimes', 'array', 'max:3'],
             'images.*' => ['image', 'max:10240'],
         ]);
+        $operatingHours = array_key_exists('operating_hours', $validated)
+            ? $this->normalizeOperatingHours($validated['operating_hours'])
+            : null;
 
         $imagePath = $resource->image;
         $imagePaths = is_array($resource->images) ? $resource->images : ($resource->image ? [$resource->image] : []);
@@ -253,6 +288,7 @@ class ResourceController extends Controller
                 $imagePath = $imagePaths[0] ?? null;
             } catch (\Throwable $e) {
                 \Log::error('Resource image upload failed: '.$e->getMessage());
+
                 return response()->json([
                     'message' => 'Could not save the image to storage. Please try again.',
                     'code' => 'storage_error',
@@ -267,6 +303,13 @@ class ResourceController extends Controller
             'image' => $imagePath,
             'images' => $imagePaths,
         ];
+
+        if (array_key_exists('resource_type', $validated)) {
+            $updateData['resource_type'] = $validated['resource_type'] ?: Str::slug($validated['name']);
+        }
+        if (array_key_exists('operating_hours', $validated)) {
+            $updateData['operating_hours'] = $operatingHours;
+        }
 
         if ($validated['type'] === 'facility' && array_key_exists('price_per_day', $validated)) {
             $updateData['price_per_day'] = $validated['price_per_day'];
@@ -321,6 +364,52 @@ class ResourceController extends Controller
             'resource' => $this->formatResource($resource),
             'message' => 'Resource updated successfully.',
         ]);
+    }
+
+    public function storeBlockedPeriod(Request $request, $resourceId)
+    {
+        $validated = $request->validate([
+            'start_date' => ['required', 'date'],
+            'end_date' => ['required', 'date', 'after_or_equal:start_date'],
+            'reason' => ['nullable', 'string', 'max:255'],
+        ]);
+        $resource = Resource::findOrFail($resourceId);
+
+        $period = $resource->blockedPeriods()->create($validated);
+
+        app(ActivityLogger::class)->record(
+            $request->user(),
+            'resource.blocked_period_created',
+            sprintf(
+                'Blocked %s from %s through %s.',
+                $resource->name,
+                $period->start_date->toDateString(),
+                $period->end_date->toDateString()
+            ),
+            'resource',
+            $resource->resource_id
+        );
+
+        return response()->json([
+            'blocked_period' => $this->formatBlockedPeriod($period),
+        ], 201);
+    }
+
+    public function destroyBlockedPeriod(Request $request, $resourceId, $periodId)
+    {
+        $resource = Resource::findOrFail($resourceId);
+        $period = $resource->blockedPeriods()->findOrFail($periodId);
+        $period->delete();
+
+        app(ActivityLogger::class)->record(
+            $request->user(),
+            'resource.blocked_period_removed',
+            sprintf('Removed a blocked date range from %s.', $resource->name),
+            'resource',
+            $resource->resource_id
+        );
+
+        return response()->json(['message' => 'Blocked date range removed.']);
     }
 
     public function destroy(Request $request, $id)
@@ -389,7 +478,7 @@ class ResourceController extends Controller
 
         // Permanently delete images
         $imagePaths = is_array($resource->images) ? $resource->images : ($resource->image ? [$resource->image] : []);
-        if (!empty($imagePaths)) {
+        if (! empty($imagePaths)) {
             Storage::disk('assets')->delete(array_unique($imagePaths));
         }
 
@@ -409,6 +498,66 @@ class ResourceController extends Controller
         );
 
         return response()->json(['message' => 'Resource permanently deleted.']);
+    }
+
+    private function normalizeOperatingHours(?array $operatingHours): ?array
+    {
+        if ($operatingHours === null) {
+            return null;
+        }
+
+        $days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+        $normalized = [];
+
+        foreach ($operatingHours as $day => $window) {
+            if (! in_array($day, $days, true)) {
+                throw ValidationException::withMessages([
+                    'operating_hours' => ['Operating hours must use weekday names.'],
+                ]);
+            }
+
+            if ($window === null || ($window['closed'] ?? false)) {
+                $normalized[$day] = null;
+
+                continue;
+            }
+
+            if (! isset($window['open'], $window['close']) || $window['open'] >= $window['close']) {
+                throw ValidationException::withMessages([
+                    "operating_hours.{$day}" => ['Set a closing time later than the opening time, or mark the day closed.'],
+                ]);
+            }
+
+            $normalized[$day] = [
+                'open' => $window['open'],
+                'close' => $window['close'],
+            ];
+        }
+
+        return $normalized;
+    }
+
+    private function blockedPeriodsForResource(Resource $resource): array
+    {
+        if (! Schema::hasTable('resource_blocked_periods')) {
+            return [];
+        }
+
+        return $resource->blockedPeriods
+            ->map(fn (ResourceBlockedPeriod $period) => $this->formatBlockedPeriod($period))
+            ->values()
+            ->all();
+    }
+
+    private function formatBlockedPeriod(ResourceBlockedPeriod $period): array
+    {
+        return [
+            'id' => $period->id,
+            'resource_id' => $period->resource_id,
+            'start_date' => $period->start_date->toDateString(),
+            'end_date' => $period->end_date->toDateString(),
+            'reason' => $period->reason,
+        ];
     }
 
     private function storeResourceImages(Request $request, string $type, ?int $resourceId = null): array

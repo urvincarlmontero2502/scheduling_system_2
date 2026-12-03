@@ -74,8 +74,6 @@ export default function FacilityBookingModal({
   onSubmit,
   selectedFacility,
   availableFacilities = [],
-  onSelectFacility,
-  isDirectUse = false,
 }) {
   const [formData, setFormData] = useState({
     start_date: "",
@@ -98,10 +96,9 @@ export default function FacilityBookingModal({
   const [bookings, setBookings] = useState([]);
   const [suggestedSlots, setSuggestedSlots] = useState([]);
   const [submitAlternatives, setSubmitAlternatives] = useState([]);
+  const [submitRecommendations, setSubmitRecommendations] = useState([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [submitError, setSubmitError] = useState(null);
-  const [serverPendingConflicts, setServerPendingConflicts] = useState([]);
-  const [acceptPendingConflicts, setAcceptPendingConflicts] = useState(false);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
   const minimumBookingDate = getTodayDateInManila();
 
@@ -226,7 +223,7 @@ export default function FacilityBookingModal({
     }
   });
 
-  // Approved bookings are blocked by this resource's turnaround buffer.
+  // Confirmed bookings are blocked by this resource's turnaround buffer.
   const BUFFER_MINUTES = Math.max(
     0,
     Number(selectedFacility.buffer_minutes ?? 30),
@@ -282,32 +279,8 @@ export default function FacilityBookingModal({
           );
         })
       : null;
-  const pendingConflict =
-    formData.start_date && formData.end_date
-      ? bookings.find((b) => {
-          if (!isPendingStatus(b.status)) return false;
-          if (!isMatch(b, resourceId)) return false;
-          const bookingStart = toDateTimeMins(b.start_date, b.start_time);
-          const bookingEnd = toDateTimeMins(
-            b.end_date || b.start_date,
-            b.end_time,
-            true,
-          );
-          if (
-            [requestedStart, requestedEnd, bookingStart, bookingEnd].some(
-              (v) => v === null,
-            )
-          ) {
-            return true;
-          }
-          return (
-            Math.max(requestedStart, bookingStart - BUFFER_MINUTES) <
-            Math.min(requestedEnd, bookingEnd + BUFFER_MINUTES)
-          );
-        })
-      : null;
   const alternativeFacilities =
-    conflict || pendingConflict || submitAlternatives.length > 0
+    conflict || submitAlternatives.length > 0
       ? findAvailableAlternativeResources({
           resources: availableFacilities,
           bookings,
@@ -347,7 +320,7 @@ export default function FacilityBookingModal({
     bookings.forEach((booking) => {
       if (
         !isMatch(booking, resourceId) ||
-        (!isApprovedStatus(booking.status) && !isPendingStatus(booking.status))
+        !isApprovedStatus(booking.status)
       ) {
         return;
       }
@@ -418,37 +391,50 @@ export default function FacilityBookingModal({
       }
     }
   }
-  const pendingConflictDetails = [
-    ...(pendingConflict
-      ? [{
-          resource_id: resourceId,
-          name: selectedFacility.name,
-          start_date: pendingConflict.start_date,
-          end_date: pendingConflict.end_date,
-          start_time: pendingConflict.start_time,
-          end_time: pendingConflict.end_time,
-        }]
-      : []),
-    ...serverPendingConflicts,
-  ].filter((item, index, items) =>
-    items.findIndex((other) => String(other.resource_id) === String(item.resource_id)) === index,
-  );
-
   const update = (field, value) => {
-    setAcceptPendingConflicts(false);
-    setServerPendingConflicts([]);
     setSubmitError(null);
     setSubmitAlternatives([]);
+    setSubmitRecommendations([]);
     setFormData((prev) => ({ ...prev, [field]: value }));
   };
 
-  const selectAlternativeFacility = (facility) => {
-    setAcceptPendingConflicts(false);
-    setServerPendingConflicts([]);
+  const submitRecommendation = (recommendation) => {
+    const resource = recommendation.resource || recommendation;
+    const selected = availableFacilities.find(
+      (facility) =>
+        String(facility.resource_id || facility.id) ===
+        String(resource.resource_id || resource.id),
+    );
+    if (!selected) return;
+
+    const parseSuggestion = (value) => {
+      const match = String(value || "").match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
+      return match ? { date: match[1], time: match[2] } : null;
+    };
+    const suggestedStart = parseSuggestion(recommendation.start_time);
+    const suggestedEnd = parseSuggestion(recommendation.end_time);
+    const payload = {
+      item_id: selected.resource_id || selected.id,
+      type: "facility",
+      ...formData,
+      full_name: `${formData.first_name}${formData.middle_name ? " " + formData.middle_name : ""} ${formData.last_name}`.trim(),
+      start_date: recommendation.start_date || suggestedStart?.date || formData.start_date,
+      end_date: recommendation.end_date || suggestedEnd?.date || formData.end_date,
+      start_time: suggestedStart?.time || recommendation.start_time || formData.start_time,
+      end_time: suggestedEnd?.time || recommendation.end_time || formData.end_time,
+    };
+
+    setSubmitting(true);
     setSubmitError(null);
-    setSuggestedSlots([]);
-    setSubmitAlternatives([]);
-    onSelectFacility?.(facility);
+    Promise.resolve(onSubmit(payload))
+      .then(onClose)
+      .catch((err) => {
+        setSubmitError(err?.message || "The selected suggestion is no longer available.");
+        setSubmitAlternatives(err?.alternatives || []);
+        setSuggestedSlots(err?.suggestions || []);
+        setSubmitRecommendations(err?.recommendations || []);
+      })
+      .finally(() => setSubmitting(false));
   };
 
   // Apply a suggested slot to the form
@@ -459,8 +445,6 @@ export default function FacilityBookingModal({
     };
     const start = parseSuggestion(slot.start_time);
     const end = parseSuggestion(slot.end_time);
-    setAcceptPendingConflicts(false);
-    setServerPendingConflicts([]);
     setSubmitError(null);
     setFormData((prev) => ({
       ...prev,
@@ -651,9 +635,6 @@ export default function FacilityBookingModal({
     formData.cell_number.length === 11 &&
     formData.email &&
     formData.address.trim() &&
-    !conflict &&
-    (pendingConflictDetails.length === 0 ||
-      (!isDirectUse && acceptPendingConflicts)) &&
     (!formData.attendees ||
       !selectedFacility?.capacity ||
       parseInt(formData.attendees) <= parseInt(selectedFacility.capacity));
@@ -664,6 +645,7 @@ export default function FacilityBookingModal({
     setSubmitting(true);
     setSubmitError(null);
     setSubmitAlternatives([]);
+    setSubmitRecommendations([]);
 
     const formatLocalDate = (dateStr) => {
       if (!dateStr) return "";
@@ -682,8 +664,6 @@ export default function FacilityBookingModal({
       full_name: `${formData.first_name}${formData.middle_name ? " " + formData.middle_name : ""} ${formData.last_name}`.trim(),
       start_date: formatLocalDate(formData.start_date),
       end_date: formatLocalDate(formData.end_date),
-      status: isDirectUse ? "approved" : "pending",
-      accept_pending_conflicts: acceptPendingConflicts,
     };
 
     Promise.resolve(onSubmit(payload))
@@ -695,8 +675,7 @@ export default function FacilityBookingModal({
           setSubmitError(err.message);
           setSubmitAlternatives(err.alternatives || []);
           setSuggestedSlots(err.suggestions || []);
-          setServerPendingConflicts(err.pendingConflicts || []);
-          setAcceptPendingConflicts(false);
+          setSubmitRecommendations(err.recommendations || []);
         } else if (err?.type === "error") {
           setSubmitError(err.message);
         } else {
@@ -716,7 +695,7 @@ export default function FacilityBookingModal({
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 flex-shrink-0 bg-white z-10">
           <div>
             <h2 className="text-[15px] font-semibold text-ink">
-              {isDirectUse ? "Direct Allocation" : "Request Booking"}: {selectedFacility.name}
+              Book Facility: {selectedFacility.name}
             </h2>
             <p className="text-[11.5px] capitalize text-steel">
               Type: Facility
@@ -1055,7 +1034,7 @@ export default function FacilityBookingModal({
                     Resource Unavailable
                   </p>
                   <p className="mt-0.5 text-[11px] text-steel">
-                    An approved request holds this resource from{" "}
+                    A confirmed booking holds this resource from{" "}
                     <span className="font-medium text-ink">{conflict.start_date}</span> to{" "}
                     <span className="font-medium text-ink">{conflict.end_date}</span>
                     {conflict.start_time && conflict.end_time && (
@@ -1077,17 +1056,46 @@ export default function FacilityBookingModal({
                     </p>
                   )}
                   <div className="mt-2 border-t border-status-rejected/15 pt-2">
+                    {submitRecommendations.length > 0 && (
+                      <div className="mb-2">
+                        <p className="text-[10.5px] font-semibold text-ink">
+                          Choose an available option to confirm this booking
+                        </p>
+                        <div className="mt-1 flex flex-wrap gap-1.5">
+                          {submitRecommendations.map((recommendation, index) => (
+                            <button
+                              key={`${recommendation.resource?.resource_id}-${recommendation.start_date}-${recommendation.start_time}-${index}`}
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => submitRecommendation(recommendation)}
+                              className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-50 disabled:opacity-50"
+                            >
+                              {recommendation.resource?.name || "Selected resource"} · {recommendation.start_date}
+                              {recommendation.start_time
+                                ? `, ${formatSlotLabel(recommendation.start_time, recommendation.end_time)}`
+                                : ""}
+                            </button>
+                          ))}
+                        </div>
+                        <p className="mt-1 text-[10px] text-steel">
+                          Availability is checked again before the booking is saved.
+                        </p>
+                      </div>
+                    )}
                     <p className="text-[10.5px] font-semibold text-ink">
                       Suggested dates and times
                     </p>
-                    {conflictTimeSuggestions.length > 0 ? (
+                    {!submitRecommendations.length && conflictTimeSuggestions.length > 0 ? (
                       <>
                         <div className="mt-1 flex flex-wrap gap-1.5">
                           {conflictTimeSuggestions.map((slot) => (
                             <button
                               key={`${slot.start_time}-${slot.end_time}`}
                               type="button"
-                              onClick={() => applySlot(slot)}
+                              onClick={() => submitRecommendation({
+                                ...slot,
+                                resource: selectedFacility,
+                              })}
                               className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-50"
                             >
                               {slot.label}: {formatSlotLabel(slot.start_time, slot.end_time)}
@@ -1105,7 +1113,7 @@ export default function FacilityBookingModal({
                       </p>
                     )}
                   </div>
-                  {suggestedFacilities.length > 0 && (
+                  {!submitRecommendations.length && suggestedFacilities.length > 0 && (
                     <div className="mt-2 border-t border-status-rejected/15 pt-2">
                       <p className="text-[10.5px] font-semibold text-ink">
                         Other available facilities for the same dates and times
@@ -1115,7 +1123,13 @@ export default function FacilityBookingModal({
                           <button
                             key={facility.resource_id || facility.id}
                             type="button"
-                            onClick={() => selectAlternativeFacility(facility)}
+                            onClick={() => submitRecommendation({
+                              resource: facility,
+                              start_date: formData.start_date,
+                              end_date: formData.end_date,
+                              start_time: formData.start_time,
+                              end_time: formData.end_time,
+                            })}
                             className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-50"
                           >
                             Use {facility.name}
@@ -1127,34 +1141,6 @@ export default function FacilityBookingModal({
                         availability at the requested time.
                       </p>
                     </div>
-                  )}
-                </div>
-              </div>
-            )}
-            {pendingConflictDetails.length > 0 && (
-              <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
-                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5">
-                  <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-amber-800">
-                    <Clock size={13} />
-                    A pending request overlaps this time
-                  </p>
-                  <p className="mt-0.5 text-[10.5px] text-amber-900">
-                    Pending requests are not confirmed reservations. You may continue, but the request still requires approval.
-                  </p>
-                  {isDirectUse ? (
-                    <p className="mt-1 text-[10.5px] font-medium text-rose-700">
-                      Direct allocation is blocked until the pending request is resolved.
-                    </p>
-                  ) : (
-                    <label className="mt-1.5 flex cursor-pointer items-start gap-2 text-[10.5px] font-medium text-amber-900">
-                      <input
-                        type="checkbox"
-                        checked={acceptPendingConflicts}
-                        onChange={(event) => setAcceptPendingConflicts(event.target.checked)}
-                        className="mt-0.5"
-                      />
-                      Continue with this overlapping request
-                    </label>
                   )}
                 </div>
               </div>
@@ -1201,7 +1187,13 @@ export default function FacilityBookingModal({
                           <button
                             key={facility.resource_id || facility.id}
                             type="button"
-                            onClick={() => selectAlternativeFacility(facility)}
+                            onClick={() => submitRecommendation({
+                              resource: facility,
+                              start_date: formData.start_date,
+                              end_date: formData.end_date,
+                              start_time: formData.start_time,
+                              end_time: formData.end_time,
+                            })}
                             className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-medium text-rose-800 hover:bg-rose-200"
                           >
                             Use {facility.name}
@@ -1230,10 +1222,8 @@ export default function FacilityBookingModal({
                     <Loader2 size={14} className="animate-spin" />
                     Submitting...
                   </>
-                ) : isDirectUse ? (
-                  "Allocate"
                 ) : (
-                  "Submit Request"
+                  "Confirm Booking"
                 )}
               </button>
             </div>

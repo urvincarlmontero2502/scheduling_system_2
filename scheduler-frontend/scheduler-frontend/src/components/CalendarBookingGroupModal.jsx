@@ -41,7 +41,7 @@ function getScheduleLabel(booking) {
 
 function getStatusClass(status) {
   const value = String(status || "").toLowerCase();
-  if (value.includes("approv")) {
+  if (value.includes("approv") || value.includes("confirm")) {
     return "bg-blue-50 text-blue-700 border-blue-200";
   }
   if (value.includes("pend") || value.includes("request")) {

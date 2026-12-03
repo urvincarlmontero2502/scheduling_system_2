@@ -174,7 +174,7 @@ class BookingReminderTest extends TestCase
         $this->getJson('/api/admin/settings/booking-reminder')->assertForbidden();
     }
 
-    public function test_command_sends_one_reminder_for_each_due_approved_booking(): void
+    public function test_command_sends_one_reminder_for_each_due_confirmed_booking(): void
     {
         Carbon::setTestNow(Carbon::parse('2026-11-12 09:00:00', 'Asia/Manila'));
         DB::table('system_settings')->insert([
@@ -184,9 +184,9 @@ class BookingReminderTest extends TestCase
             'updated_at' => now(),
         ]);
 
-        $dueBooking = $this->createBooking('approved', '2026-11-13');
+        $dueBooking = $this->createBooking('confirmed', '2026-11-13');
         $this->createBooking('pending', '2026-11-13');
-        $this->createBooking('approved', '2026-11-18');
+        $this->createBooking('confirmed', '2026-11-18');
 
         Mail::fake();
 
@@ -202,7 +202,7 @@ class BookingReminderTest extends TestCase
         DB::table('system_settings')
             ->where('key', 'booking_reminder_days_before')
             ->update(['value' => '3']);
-        $threeDayBooking = $this->createBooking('approved', '2026-11-15');
+        $threeDayBooking = $this->createBooking('confirmed', '2026-11-15');
 
         $this->artisan('bookings:send-reminders')->assertSuccessful();
         Mail::assertSent(BookingReminder::class, function (BookingReminder $mail) use ($threeDayBooking) {
@@ -233,7 +233,7 @@ class BookingReminderTest extends TestCase
             'created_at' => now(),
             'updated_at' => now(),
         ]);
-        $booking = $this->createBooking('approved', '2026-11-13');
+        $booking = $this->createBooking('confirmed', '2026-11-13');
         $booking->update(['cell_number' => '09171234567']);
 
         $requests = [];
@@ -264,7 +264,7 @@ class BookingReminderTest extends TestCase
             'services.brevo.key' => 'test-api-key',
             'services.brevo.sms_sender' => 'Jabonga',
         ]);
-        $booking = $this->createBooking('approved', '2026-11-13');
+        $booking = $this->createBooking('confirmed', '2026-11-13');
         $booking->update(['cell_number' => '12345']);
         $client = new MockHttpClient(function () {
             $this->fail('Brevo must not be called for an invalid Philippine number.');

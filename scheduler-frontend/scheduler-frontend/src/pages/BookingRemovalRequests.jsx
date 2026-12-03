@@ -93,7 +93,7 @@ export default function BookingRemovalRequests({ embedded = false }) {
           <p className="mt-1 text-sm text-slate-500">
             {user?.role === "barangay_admin"
               ? `Review requests for ${user?.barangay || "your barangay"}.`
-              : "Review staff requests to remove pending or approved bookings."}
+              : "Review staff requests to remove pending or confirmed bookings."}
           </p>
         </div>
         <button

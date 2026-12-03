@@ -27,7 +27,7 @@ export function formatBookingConflictDetails(conflicts) {
     const timeRange = conflict.start_time && conflict.end_time
       ? ` (${formatTime(conflict.start_time)}–${formatTime(conflict.end_time)})`
       : " (all day)";
-    const status = String(conflict.status || "approved").toLowerCase();
+    const status = String(conflict.status || "confirmed").toLowerCase();
     const rawBufferMinutes = Number(conflict.buffer_minutes ?? 30);
     const bufferMinutes = Number.isFinite(rawBufferMinutes)
       ? Math.max(0, rawBufferMinutes)

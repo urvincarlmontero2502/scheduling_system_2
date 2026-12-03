@@ -1,4 +1,4 @@
-// Yearly special events (festival, alumni, Habongan) are stored as approved
+// Yearly special events (festival, alumni, Habongan) are stored as confirmed
 // bookings so they block resources, but they are not user requests.
 export function isSpecialEvent(booking) {
   if (!booking) return false;

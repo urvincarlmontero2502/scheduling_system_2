@@ -102,6 +102,11 @@ function blockBox(b) {
   return { top, height };
 }
 
+const isConfirmedStatus = (status) => {
+  const value = (status || "").toLowerCase();
+  return value.includes("approv") || value.includes("confirm");
+};
+
 // Put overlapping bookings side by side instead of stacking them
 function layoutOverlaps(items) {
   const sorted = [...items].sort(
@@ -111,8 +116,7 @@ function layoutOverlaps(items) {
   let cluster = [];
   let clusterEnd = -1;
 
-  const isApprovedItem = (it) =>
-    (it.b.status || "").toLowerCase().includes("approv");
+  const isApprovedItem = (it) => isConfirmedStatus(it.b.status);
 
   const flush = () => {
     if (!cluster.length) return;
@@ -315,7 +319,7 @@ export default function CalendarView() {
         );
       } else {
         toast.success(
-          `Booking ${status === "approved" ? "approved" : "rejected"} successfully`,
+          `Booking ${status === "approved" || status === "confirmed" ? "confirmed" : "rejected"} successfully`,
         );
       }
       setSelectedBooking(null);
@@ -554,7 +558,7 @@ export default function CalendarView() {
                         ? "bg-blue-600 text-white shadow-xs"
                         : "text-ink hover:bg-line/50"
                     }`}>
-                    Approved Only
+                    Confirmed Only
                   </button>
                   <button
                     onClick={() => setYearViewFilter("pending")}
@@ -596,7 +600,7 @@ export default function CalendarView() {
                         {mDays.map((item, dIdx) => {
                                                   const dayBookings = bookings.filter((b) => {
                                                     const status = (b.status || "").toLowerCase();
-                                                    const isApproved = status.includes("approv");
+                                                    const isApproved = isConfirmedStatus(status);
                                                     const isPending =
                                                       status.includes("pend") ||
                                                       status.includes("request") ||
@@ -611,7 +615,7 @@ export default function CalendarView() {
                                                   const regularBookings = dayBookings.filter((b) => !isSpecialEvent(b));
 
                                                   const hasApproved = dayBookings.some((b) =>
-                                                    (b.status || "").toLowerCase().includes("approv"),
+                                                    isConfirmedStatus(b.status),
                                                   );
                                                   const hasPending = dayBookings.some((b) => {
                                                     const s = (b.status || "").toLowerCase();
@@ -667,7 +671,7 @@ export default function CalendarView() {
                                                               }
                                                             />
                                                           )}
-                                                          {showApprovedIndicator && regularBookings.some(b => (b.status || "").toLowerCase().includes("approv")) && (
+                                                          {showApprovedIndicator && regularBookings.some(b => isConfirmedStatus(b.status)) && (
                                                             <span className="h-1 w-1 rounded-full bg-blue-500" />
                                                           )}
                                                           {showPendingIndicator && (
@@ -728,7 +732,7 @@ export default function CalendarView() {
                 {weekDays.map((day, colIdx) => {
                   const colBookings = bookings.filter((b) => {
                     const status = (b.status || "").toLowerCase();
-                    const isApproved = status.includes("approv");
+                    const isApproved = isConfirmedStatus(status);
                     const isPending =
                       status.includes("pend") ||
                       status.includes("request") ||
@@ -765,7 +769,7 @@ export default function CalendarView() {
 
                       {laidOut.map(({ b, group, top, height, col, cols }) => {
                                               const status = (b.status || "").toLowerCase();
-                                              const isApproved = status.includes("approv");
+                                              const isApproved = isConfirmedStatus(status);
                                               const isSpecial = isSpecialEvent(b);
 
                                               const resourceName = group.resourceNames.join(", ");
@@ -909,7 +913,7 @@ export default function CalendarView() {
 
                               const dayBookings = bookings.filter((b) => {
                                 const status = (b.status || "").toLowerCase();
-                                const isApproved = status.includes("approv");
+                                const isApproved = isConfirmedStatus(status);
                                 const isPending =
                                   status.includes("pend") ||
                                   status.includes("request") ||
@@ -927,7 +931,7 @@ export default function CalendarView() {
                               );
 
                               const hasApproved = dayBookings.some((b) =>
-                                (b.status || "").toLowerCase().includes("approv"),
+                                isConfirmedStatus(b.status),
                               );
                               const hasPending = dayBookings.some((b) => {
                                 const s = (b.status || "").toLowerCase();
@@ -966,7 +970,7 @@ export default function CalendarView() {
                                           }
                                         />
                                       )}
-                                      {hasApproved && regularBookings.some(b => (b.status || "").toLowerCase().includes("approv")) && (
+                                      {hasApproved && regularBookings.some(b => isConfirmedStatus(b.status)) && (
                                         <span
                                           className={`h-1 w-1 rounded-full ${isSelected ? "bg-white" : "bg-blue-500"}`}
                                         />

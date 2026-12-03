@@ -15,7 +15,7 @@ class SendBookingReminders extends Command
 {
     protected $signature = 'bookings:send-reminders';
 
-    protected $description = 'Send email reminders for upcoming approved bookings';
+    protected $description = 'Send email reminders for upcoming confirmed bookings';
 
     public function handle(): int
     {
@@ -40,7 +40,7 @@ class SendBookingReminders extends Command
 
         BookingRequest::query()
             ->with(['user', 'resource', 'vehicles'])
-            ->where('status', 'approved')
+            ->where('status', 'confirmed')
             ->whereDate('start_date', '>', $today->toDateString())
             ->whereDate('start_date', '<=', $latestReminderDate)
             ->where(function ($query) use ($smsEnabled): void {

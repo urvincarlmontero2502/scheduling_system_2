@@ -34,6 +34,8 @@ class ResourcePricingTest extends TestCase
             $table->id('resource_id');
             $table->string('name');
             $table->string('type');
+            $table->string('resource_type')->default('general');
+            $table->json('operating_hours')->nullable();
             $table->string('status');
             $table->string('image')->nullable();
             $table->json('images')->nullable();
@@ -139,6 +141,38 @@ class ResourcePricingTest extends TestCase
             ->assertOk()
             ->assertJsonPath('0.price_per_hour', 250.5)
             ->assertJsonPath('0.inclusions', "Driver\nFuel");
+    }
+
+    public function test_resource_operating_hours_are_saved_and_must_close_after_open(): void
+    {
+        $response = $this->postJson('/api/resources', [
+            'name' => 'Evening Meeting Room',
+            'type' => 'facility',
+            'resource_type' => 'meeting_room',
+            'buffer_minutes' => 30,
+            'operating_hours' => [
+                'monday' => ['open' => '10:00', 'close' => '20:00'],
+                'sunday' => ['closed' => true],
+            ],
+        ])
+            ->assertCreated()
+            ->assertJsonPath('resource.resource_type', 'meeting_room')
+            ->assertJsonPath('resource.operating_hours.monday.open', '10:00')
+            ->assertJsonPath('resource.operating_hours.sunday', null);
+
+        $resourceId = $response->json('resource.resource_id');
+
+        $this->putJson("/api/resources/{$resourceId}", [
+            'name' => 'Evening Meeting Room',
+            'type' => 'facility',
+            'resource_type' => 'meeting_room',
+            'buffer_minutes' => 30,
+            'operating_hours' => [
+                'monday' => ['open' => '20:00', 'close' => '10:00'],
+            ],
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['operating_hours.monday']);
     }
 
     public function test_vehicle_hourly_price_can_be_updated_or_cleared(): void

@@ -6,6 +6,7 @@ use App\Mail\BookingApproved;
 use App\Mail\BookingRejected;
 use App\Models\BookingRequest;
 use App\Models\Resource;
+use App\Models\ResourceBlockedPeriod;
 use App\Models\User;
 use App\Services\BookingStatementOfAccount;
 use Carbon\Carbon;
@@ -30,6 +31,7 @@ class BookingConflictDetectionTest extends TestCase
 
         Schema::dropIfExists('booking_vehicles');
         Schema::dropIfExists('booking_request');
+        Schema::dropIfExists('resource_blocked_periods');
         Schema::dropIfExists('approval');
         Schema::dropIfExists('notifications');
         Schema::dropIfExists('activity_logs');
@@ -49,12 +51,22 @@ class BookingConflictDetectionTest extends TestCase
             $table->id('resource_id');
             $table->string('name');
             $table->string('type');
+            $table->string('resource_type')->default('general');
+            $table->json('operating_hours')->nullable();
             $table->string('status');
             $table->decimal('price_per_day', 10, 2)->nullable();
             $table->decimal('price_per_hour', 10, 2)->nullable();
             $table->unsignedInteger('buffer_minutes')->default(30);
             $table->json('images')->nullable();
             $table->timestamp('deleted_at')->nullable();
+        });
+        Schema::create('resource_blocked_periods', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('resource_id');
+            $table->date('start_date');
+            $table->date('end_date');
+            $table->string('reason')->nullable();
+            $table->timestamps();
         });
         Schema::create('facility_details', function (Blueprint $table) {
             $table->unsignedBigInteger('resource_id')->primary();
@@ -190,7 +202,7 @@ class BookingConflictDetectionTest extends TestCase
         $this->getJson('/api/dashboard/stats')
             ->assertOk()
             ->assertJsonPath('pending', 1)
-            ->assertJsonPath('approved', 0)
+            ->assertJsonPath('confirmed', 0)
             ->assertJsonPath('rejected', 1)
             ->assertJsonPath('total', 2);
     }
@@ -281,9 +293,132 @@ class BookingConflictDetectionTest extends TestCase
 
         $this->assertDatabaseHas('activity_logs', [
             'actor_id' => $this->user->user_id,
-            'action' => 'booking.requested',
+            'action' => 'booking.confirmed',
             'subject_type' => 'booking',
         ]);
+    }
+
+    public function test_available_booking_is_confirmed_and_notified_on_creation(): void
+    {
+        Mail::fake();
+
+        $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00'
+        ))
+            ->assertCreated()
+            ->assertJsonPath('status', 'confirmed');
+
+        $this->assertDatabaseHas('booking_request', ['status' => 'confirmed']);
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $this->user->user_id,
+            'type' => 'BOOKING_CONFIRMED',
+        ]);
+        Mail::assertSent(BookingApproved::class, fn (BookingApproved $mail) => $mail->hasTo($this->user->email));
+    }
+
+    public function test_default_operating_hours_reject_requests_outside_eight_to_six(): void
+    {
+        $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '07:00',
+            '08:00'
+        ))
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'outside_operating_hours')
+            ->assertJsonPath('recommendations.0.start_time', '08:00');
+
+        $this->assertDatabaseCount('booking_request', 0);
+    }
+
+    public function test_resource_operating_hours_are_enforced_and_suggestions_use_opening_time(): void
+    {
+        $this->resource->update([
+            'operating_hours' => ['monday' => ['open' => '10:00', 'close' => '18:00']],
+        ]);
+
+        $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00'
+        ))
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'outside_operating_hours')
+            ->assertJsonPath('recommendations.0.start_time', '10:00');
+
+        $this->assertDatabaseCount('booking_request', 0);
+    }
+
+    public function test_blocked_dates_reject_requests_and_suggest_the_next_available_date(): void
+    {
+        ResourceBlockedPeriod::create([
+            'resource_id' => $this->resource->resource_id,
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'reason' => 'Community maintenance',
+        ]);
+
+        $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00'
+        ))
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'blocked_date')
+            ->assertJsonPath('recommendations.0.start_date', '2026-11-03')
+            ->assertJsonPath('recommendations.0.label', 'Next available day, same time slot');
+
+        $this->assertDatabaseCount('booking_request', 0);
+    }
+
+    public function test_resource_conflict_recommends_only_available_resources_of_the_same_subtype(): void
+    {
+        $this->resource->update(['resource_type' => 'community_hall']);
+        for ($number = 1; $number <= 5; $number++) {
+            Resource::create([
+                'name' => "Community Hall {$number}",
+                'type' => 'facility',
+                'resource_type' => 'community_hall',
+                'status' => 'available',
+            ]);
+        }
+        $wrongKind = Resource::create([
+            'name' => 'Community Hall Vehicle',
+            'type' => 'vehicle',
+            'resource_type' => 'community_hall',
+            'status' => 'available',
+        ]);
+        Resource::create([
+            'name' => 'Sports Court',
+            'type' => 'facility',
+            'resource_type' => 'sports_court',
+            'status' => 'available',
+        ]);
+        $this->createBooking('confirmed', '2026-11-02', '2026-11-02', '08:00', '09:00');
+
+        $response = $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00'
+        ))->assertStatus(409)
+            ->assertJsonMissing(['resource_id' => $wrongKind->resource_id])
+            ->assertJsonMissing(['name' => 'Sports Court']);
+
+        $recommendations = $response->json('recommendations');
+        $this->assertCount(5, $recommendations);
+        $this->assertSame(
+            ['community_hall'],
+            array_values(array_unique(array_column(
+                array_column($recommendations, 'resource'),
+                'resource_type'
+            )))
+        );
     }
 
     public function test_booking_details_preserve_the_values_submitted_from_booking_modal(): void
@@ -457,7 +592,7 @@ class BookingConflictDetectionTest extends TestCase
             'end_date' => '2026-11-02',
             'start_time' => '08:00',
             'end_time' => '12:00',
-            'status' => 'approved',
+            'status' => 'confirmed',
         ]);
         $existing->vehicles()->attach($van->resource_id, ['price_per_hour' => null]);
 
@@ -516,7 +651,7 @@ class BookingConflictDetectionTest extends TestCase
             'end_date' => '2026-11-02',
             'start_time' => '08:00',
             'end_time' => '12:00',
-            'status' => 'approved',
+            'status' => 'confirmed',
         ]);
         $existing->vehicles()->attach($van->resource_id, ['price_per_hour' => null]);
 
@@ -544,18 +679,18 @@ class BookingConflictDetectionTest extends TestCase
             'end_date' => '2026-11-03',
             'start_time' => '08:00',
             'end_time' => '12:00',
-            'status' => 'approved',
+            'status' => 'confirmed',
         ]);
         $admin = $this->createAdmin();
         Sanctum::actingAs($admin);
 
         $this->patchJson("/api/bookings/{$request->booking_id}/status", [
-            'status' => 'approved',
+            'status' => 'confirmed',
         ])
             ->assertStatus(422)
             ->assertJsonPath('unavailable_vehicles.0.name', 'Toyota HiAce Van')
             ->assertJsonPath('conflicts.0.resource_name', 'Toyota HiAce Van')
-            ->assertJsonPath('conflicts.0.status', 'approved')
+            ->assertJsonPath('conflicts.0.status', 'confirmed')
             ->assertJsonPath('conflicts.0.start_date', '2026-11-02')
             ->assertJsonPath('conflicts.0.start_time', '08:00')
             ->assertJsonPath('conflicts.0.buffer_minutes', 30)
@@ -585,10 +720,10 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonPath('0.price_per_day', '1500.00');
     }
 
-    public function test_approved_email_contains_the_soa_and_attaches_a_pdf(): void
+    public function test_confirmed_email_contains_the_soa_and_attaches_a_pdf(): void
     {
         $this->resource->update(['price_per_day' => 1500]);
-        $booking = $this->createBooking('approved', '2026-11-02', '2026-11-03', '08:00', '17:00');
+        $booking = $this->createBooking('confirmed', '2026-11-02', '2026-11-03', '08:00', '17:00');
         $booking->update([
             'price_per_day' => 1500,
             'reference_id' => 'JBG-2026-0001',
@@ -623,7 +758,7 @@ class BookingConflictDetectionTest extends TestCase
             'status' => 'available',
             'price_per_hour' => 200,
         ]);
-        $booking = $this->createBooking('approved', '2026-11-02', '2026-11-02', '08:00', '09:01');
+        $booking = $this->createBooking('confirmed', '2026-11-02', '2026-11-02', '08:00', '09:01');
         $booking->update([
             'resource_id' => $vehicle->resource_id,
             'price_per_hour' => 200,
@@ -650,7 +785,7 @@ class BookingConflictDetectionTest extends TestCase
             'status' => 'available',
             'price_per_hour' => 1500,
         ]);
-        $booking = $this->createBooking('approved', '2026-11-02', '2026-11-02', '08:00', '11:00');
+        $booking = $this->createBooking('confirmed', '2026-11-02', '2026-11-02', '08:00', '11:00');
         $booking->update([
             'resource_id' => $navara->resource_id,
             'price_per_hour' => 1000,
@@ -754,7 +889,7 @@ class BookingConflictDetectionTest extends TestCase
 
     public function test_conflicting_full_day_booking_returns_next_day_suggestion(): void
     {
-        $this->createBooking('approved', '2026-11-02', '2026-11-02', '08:00', '17:00');
+        $this->createBooking('confirmed', '2026-11-02', '2026-11-02', '08:00', '17:00');
 
         $response = $this->postJson('/api/bookings', $this->bookingPayload(
             '2026-11-02',
@@ -768,14 +903,14 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonPath('conflict', true)
             ->assertJsonPath(
                 'message',
-                'The requested time slot conflicts with an existing reservation.'
+                'The requested time slot conflicts with an existing confirmed booking.'
             )
             ->assertJsonPath('suggestions.0.start_time', '2026-11-03 08:00:00')
             ->assertJsonPath('suggestions.0.end_time', '2026-11-03 17:00:00')
             ->assertJsonPath('suggestions.0.label', 'Next available day, same time slot');
     }
 
-    public function test_pending_booking_overlap_requires_confirmation_and_offers_a_slot(): void
+    public function test_pending_booking_overlap_does_not_block_automatic_confirmation(): void
     {
         $this->createBooking('pending', '2026-11-02', '2026-11-02', '08:00', '12:00');
 
@@ -787,52 +922,39 @@ class BookingConflictDetectionTest extends TestCase
         );
 
         $this->postJson('/api/bookings', $payload)
-            ->assertStatus(409)
-            ->assertJsonPath('conflict', true)
-            ->assertJsonPath('conflict_type', 'pending')
-            ->assertJsonPath('pending_conflicts_required', true)
-            ->assertJsonPath('pending_conflicts.0.name', $this->resource->name)
-            ->assertJsonPath('suggestions.0.start_time', '2026-11-02 12:30:00')
-            ->assertJsonPath('suggestions.0.end_time', '2026-11-02 13:00:00')
-            ->assertJsonPath('suggestions.0.label', 'Same day, later slot');
-
-        $this->postJson('/api/bookings', array_merge($payload, [
-            'accept_pending_conflicts' => true,
-        ]))->assertCreated();
+            ->assertCreated()
+            ->assertJsonPath('status', 'confirmed');
 
         $this->assertDatabaseCount('booking_request', 2);
     }
 
-    public function test_approved_booking_overlap_cannot_be_overridden_by_pending_conflict_confirmation(): void
+    public function test_confirmed_booking_overlap_cannot_be_overridden(): void
     {
-        $this->createBooking('approved', '2026-11-02', '2026-11-02', '08:00', '12:00');
+        $this->createBooking('confirmed', '2026-11-02', '2026-11-02', '08:00', '12:00');
+
+        $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00'
+        ))
+            ->assertStatus(409)
+            ->assertJsonPath('conflict_type', 'confirmed')
+            ->assertJsonPath('suggestions.0.start_time', '2026-11-02 12:30:00');
+
+        $this->assertDatabaseCount('booking_request', 1);
+    }
+
+    public function test_booking_creation_rejects_pending_conflict_override_payloads(): void
+    {
+        $this->createBooking('pending', '2026-11-02', '2026-11-02', '08:00', '12:00');
 
         $this->postJson('/api/bookings', array_merge(
             $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00'),
             ['accept_pending_conflicts' => true]
         ))
-            ->assertStatus(409)
-            ->assertJsonPath('conflict_type', 'approved')
-            ->assertJsonPath('pending_conflicts_required', false);
-
-        $this->assertDatabaseCount('booking_request', 1);
-    }
-
-    public function test_direct_approval_cannot_override_a_pending_booking_overlap(): void
-    {
-        $this->createBooking('pending', '2026-11-02', '2026-11-02', '08:00', '12:00');
-        $admin = $this->createAdmin();
-        Sanctum::actingAs($admin);
-
-        $this->postJson('/api/bookings', array_merge(
-            $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00'),
-            [
-                'status' => 'approved',
-                'accept_pending_conflicts' => true,
-            ]
-        ))
-            ->assertStatus(409)
-            ->assertJsonPath('conflict_type', 'pending');
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['accept_pending_conflicts']);
 
         $this->assertDatabaseCount('booking_request', 1);
     }
@@ -855,14 +977,15 @@ class BookingConflictDetectionTest extends TestCase
                     $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00'),
                     ['status' => $status]
                 ))
-                    ->assertForbidden();
+                    ->assertUnprocessable()
+                    ->assertJsonValidationErrors(['status']);
             }
         }
 
         $this->assertDatabaseCount('booking_request', 0);
     }
 
-    public function test_system_admin_can_create_a_booking_with_an_explicit_status(): void
+    public function test_system_admin_cannot_set_booking_status_during_creation(): void
     {
         Sanctum::actingAs($this->createAdmin());
 
@@ -870,10 +993,10 @@ class BookingConflictDetectionTest extends TestCase
             $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00'),
             ['status' => 'approved']
         ))
-            ->assertCreated()
-            ->assertJsonPath('status', 'approved');
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['status']);
 
-        $this->assertDatabaseHas('booking_request', ['status' => 'approved']);
+        $this->assertDatabaseCount('booking_request', 0);
     }
 
     public function test_barangay_admin_cannot_approve_or_reject_bookings_even_in_their_barangay(): void
@@ -928,7 +1051,7 @@ class BookingConflictDetectionTest extends TestCase
         }
     }
 
-    public function test_approving_one_pending_booking_does_not_get_blocked_by_another_pending_booking(): void
+    public function test_manual_confirmation_does_not_get_blocked_by_another_pending_booking(): void
     {
         $request = $this->createBooking('pending', '2026-11-02', '2026-11-02', '08:00', '12:00');
         $this->createBooking('pending', '2026-11-02', '2026-11-02', '09:00', '11:00');
@@ -937,17 +1060,17 @@ class BookingConflictDetectionTest extends TestCase
 
         $this->patchJson("/api/bookings/{$request->booking_id}/status", [
             'status' => 'approved',
-        ])->assertOk();
+        ])->assertOk()->assertJsonPath('status', 'confirmed');
 
         $this->assertDatabaseHas('booking_request', [
             'booking_id' => $request->booking_id,
-            'status' => 'approved',
+            'status' => 'confirmed',
         ]);
     }
 
     public function test_buffer_before_an_existing_booking_is_enforced(): void
     {
-        $this->createBooking('approved', '2026-11-02', '2026-11-02', '12:00', '13:00');
+        $this->createBooking('confirmed', '2026-11-02', '2026-11-02', '12:00', '13:00');
 
         $this->postJson('/api/bookings', $this->bookingPayload(
             '2026-11-02',
@@ -959,7 +1082,7 @@ class BookingConflictDetectionTest extends TestCase
 
     public function test_approving_a_booking_rechecks_conflicts_and_returns_suggestions(): void
     {
-        $this->createBooking('approved', '2026-11-02', '2026-11-02', '08:00', '12:00');
+        $this->createBooking('confirmed', '2026-11-02', '2026-11-02', '08:00', '12:00');
         $request = $this->createBooking(
             'pending',
             '2026-11-02',
@@ -985,7 +1108,7 @@ class BookingConflictDetectionTest extends TestCase
 
     public function test_request_starting_at_the_end_of_the_buffer_is_allowed(): void
     {
-        $this->createBooking('approved', '2026-11-02', '2026-11-02', '08:00', '12:00');
+        $this->createBooking('confirmed', '2026-11-02', '2026-11-02', '08:00', '12:00');
 
         $this->postJson('/api/bookings', $this->bookingPayload(
             '2026-11-02',

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Booking approved</title>
+    <title>Booking confirmed</title>
 </head>
 <body style="margin:0; padding:24px 12px; background:#f1f5f9; color:#172033; font-family:Arial,Helvetica,sans-serif;">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
@@ -13,14 +13,14 @@
                     <tr>
                         <td style="padding:22px 30px; background:#163b68; color:#ffffff;">
                             <p style="margin:0; font-size:11px; font-weight:bold; letter-spacing:1.4px;">JABONGA SCHEDULING SYSTEM</p>
-                            <h1 style="margin:10px 0 0; font-size:23px; line-height:1.3;">Booking approved</h1>
+                            <h1 style="margin:10px 0 0; font-size:23px; line-height:1.3;">Booking confirmed</h1>
                         </td>
                     </tr>
                     <tr>
                         <td style="padding:28px 30px 12px;">
                             <p style="margin:0 0 14px; font-size:16px;">Hello {{ filled($booking->full_name) ? $booking->full_name : ($user->full_name ?? $user->name ?? 'Requestor') }},</p>
                             <p style="margin:0; color:#475569; font-size:14px; line-height:1.7;">
-                                Your booking request for <strong style="color:#172033;">{{ implode(', ', $soa['resource_names']) }}</strong> has been approved.
+                                Your booking for <strong style="color:#172033;">{{ implode(', ', $soa['resource_names']) }}</strong> is confirmed.
                                 Your Statement of Account (SOA) is attached as a PDF. Download or print it to bring to the municipal office for payment—you do not need to visit the barangay to obtain the SOA.
                             </p>
                         </td>

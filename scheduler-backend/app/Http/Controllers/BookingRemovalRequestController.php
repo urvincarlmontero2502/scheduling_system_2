@@ -24,8 +24,8 @@ class BookingRemovalRequestController extends Controller
             return response()->json(['message' => 'You can only request removal of your own bookings.'], 403);
         }
 
-        if ($booking->is_special_event || ! in_array($booking->status, ['pending', 'approved'], true)) {
-            return response()->json(['message' => 'Only pending or approved bookings can be submitted for removal.'], 422);
+        if ($booking->is_special_event || ! in_array($booking->status, ['pending', 'confirmed'], true)) {
+            return response()->json(['message' => 'Only pending or confirmed bookings can be submitted for removal.'], 422);
         }
 
         $validated = $request->validate([
@@ -152,7 +152,7 @@ class BookingRemovalRequestController extends Controller
         if ($reviewer->isBarangayAdmin() && $booking->user?->barangay !== $reviewer->barangay) {
             return response()->json(['message' => 'You can only review requests from your barangay.'], 403);
         }
-        if ($decision === 'approved' && ! in_array($booking->status, ['pending', 'approved'], true)) {
+        if ($decision === 'approved' && ! in_array($booking->status, ['pending', 'confirmed'], true)) {
             return response()->json(['message' => 'This booking can no longer be removed.'], 422);
         }
 

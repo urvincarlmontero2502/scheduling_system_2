@@ -420,7 +420,7 @@ function BookingRequests() {
             `Booking ${status} but its email notification could not be sent.`,
         );
       } else {
-        toast.success(`Booking ${status === "approved" ? "approved" : status === "rejected" ? "rejected" : "updated"} successfully`);
+        toast.success(`Booking ${status === "approved" || status === "confirmed" ? "confirmed" : status === "rejected" ? "rejected" : "updated"} successfully`);
       }
       // Re-fetch cached data and invalidate health cache
       refetchBookings();
@@ -491,7 +491,7 @@ function BookingRequests() {
   const visibleRequests = [...requests, ...sharedRequests];
 
   const pendingCount = bookingStats.pending ?? 0;
-  const approvedCount = bookingStats.approved ?? 0;
+  const approvedCount = bookingStats.confirmed ?? bookingStats.approved ?? 0;
   const rejectedCount = bookingStats.rejected ?? 0;
 
   // Helper to normalize the rejection handler — accepts (id, status) or (id, status, reason)
@@ -501,10 +501,12 @@ function BookingRequests() {
 
   // Apply tab + search + barangay filtering
   const filteredBookings = visibleRequests.filter((b) => {
-    const status = (b.status || "").toLowerCase();
+    const rawStatus = (b.status || "").toLowerCase();
+    const status = rawStatus === "approved" ? "confirmed" : rawStatus;
+    const selectedTab = activeTab === "approved" ? "confirmed" : activeTab;
     if (activeTab === "all") {
       /* show all */
-    } else if (status !== activeTab) {
+    } else if (status !== selectedTab) {
       return false;
     }
 
@@ -569,7 +571,7 @@ function BookingRequests() {
       case "pending":
         return "No pending requests at the moment.";
       case "approved":
-        return "No approved bookings yet.";
+        return "No confirmed bookings yet.";
       case "rejected":
         return "No rejected requests.";
       default:
@@ -583,7 +585,7 @@ function BookingRequests() {
       <div className="grid grid-cols-2 gap-3 mb-4 lg:grid-cols-4">
           {[
             { label: "Pending Requests", value: pendingCount, Icon: Clock, loading: statsLoading, tab: "pending", color: "text-orange-500" },
-            { label: "Approved Requests", value: approvedCount, Icon: Check, loading: statsLoading, tab: "approved", color: "text-green-600" },
+            { label: "Confirmed Bookings", value: approvedCount, Icon: Check, loading: statsLoading, tab: "approved", color: "text-green-600" },
             { label: "Rejected Requests", value: rejectedCount, Icon: X, loading: statsLoading, tab: "rejected", color: "text-red-500" },
             { label: "Total Requests", value: bookingStats.total ?? 0, Icon: FileText, loading: statsLoading, tab: "all" },
           ].map((stat) => (
@@ -618,7 +620,7 @@ function BookingRequests() {
         {activeTab === "approved" && (
           <div className="mb-3 max-w-sm">
             <label htmlFor="approved-reference-search" className="mb-1 block text-xs font-medium text-steel">
-              Search approved request by reference
+              Search confirmed booking by reference
             </label>
             <div className="relative">
               <Search
@@ -1108,7 +1110,7 @@ function BookingRequests() {
                   ? "border-amber-200 bg-amber-50/80 text-amber-700"
                   : normalizedStatus === "rejected"
                     ? "border-rose-200 bg-rose-50/90 text-rose-700"
-                    : normalizedStatus === "approved"
+                    : normalizedStatus === "approved" || normalizedStatus === "confirmed"
                       ? "border-blue-200 bg-blue-50/90 text-blue-700"
                       : "border-slate-200 bg-white/90 text-slate-600";
               const resourceImages = getBookingResourceImages(b, resources);

@@ -14,6 +14,7 @@ const ACTIONS = [
   ["booking.requested", "Booking requested"],
   ["booking.allocated", "Booking directly allocated"],
   ["booking.approved", "Booking approved"],
+  ["booking.confirmed", "Booking confirmed"],
   ["booking.rejected", "Booking rejected"],
   ["booking.deleted", "Booking deleted"],
   ["booking.restored", "Booking restored"],

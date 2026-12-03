@@ -11,6 +11,7 @@ use App\Models\Notification;
 use App\Models\Resource;
 use App\Models\User;
 use App\Services\ActivityLogger;
+use App\Services\BookingAvailabilityService;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Http\Request;
@@ -37,8 +38,8 @@ class BookingController extends Controller
             'pending' => (clone $bookings)
                 ->where('status', 'pending')
                 ->count(),
-            'approved' => (clone $bookings)
-                ->where('status', 'approved')
+            'confirmed' => (clone $bookings)
+                ->where('status', 'confirmed')
                 ->count(),
             'rejected' => (clone $bookings)
                 ->where('status', 'rejected')
@@ -304,7 +305,7 @@ class BookingController extends Controller
             return response()->json(['message' => 'You can only restore bookings from your barangay.'], 403);
         }
 
-        $conflicts = in_array($booking->status, ['pending', 'approved'], true)
+        $conflicts = $booking->status === 'confirmed'
             ? $this->conflictsForResources(
                 $this->resourceIdsForBooking($booking),
                 $booking->start_date,
@@ -497,15 +498,8 @@ class BookingController extends Controller
 
                 'email' => ['nullable', 'email', 'string'],
 
-                'status' => [
-                    'nullable',
-                    'in:pending,approved,rejected',
-                ],
-
-                'accept_pending_conflicts' => [
-                    'nullable',
-                    'boolean',
-                ],
+                'status' => ['prohibited'],
+                'accept_pending_conflicts' => ['prohibited'],
 
                 'attendees' => [
                     'nullable',
@@ -519,19 +513,26 @@ class BookingController extends Controller
                 ],
             ]);
 
+            if (
+                $validated['start_date'] === $validated['end_date'] &&
+                isset($validated['start_time'], $validated['end_time']) &&
+                Carbon::parse('2000-01-01 '.$validated['start_time'])
+                    ->greaterThanOrEqualTo(Carbon::parse('2000-01-01 '.$validated['end_time']))
+            ) {
+                throw ValidationException::withMessages([
+                    'end_time' => ['The end time must be later than the start time.'],
+                ]);
+            }
+            foreach (['start_time', 'end_time'] as $timeField) {
+                if (isset($validated[$timeField])) {
+                    $validated[$timeField] = Carbon::parse('2000-01-01 '.$validated[$timeField])
+                        ->format('H:i:s');
+                }
+            }
+
             $user = $request->user();
             if (! $user) {
                 return response()->json(['message' => 'Unauthenticated.'], 401);
-            }
-
-            if (
-                isset($validated['status']) &&
-                $validated['status'] !== 'pending' &&
-                ! $user->isAdmin()
-            ) {
-                return response()->json([
-                    'message' => 'Only a system administrator can set a booking status during creation.',
-                ], 403);
             }
 
             /*
@@ -591,93 +592,80 @@ class BookingController extends Controller
                 }
             }
 
-            $maintenanceResources = $selectedResources
-                ->filter(fn ($selectedResource) => $selectedResource->status === 'maintenance')
-                ->values();
-            if ($maintenanceResources->isNotEmpty()) {
-                $alternatives = $this->findAvailableAlternatives(
-                    $resource->type,
-                    $validated['start_date'],
-                    $validated['end_date'],
-                    $validated['start_time'] ?? null,
-                    $validated['end_time'] ?? null,
-                    $resourceId
-                );
-                $names = $maintenanceResources->pluck('name')->all();
-
-                return response()->json([
-                    'message' => count($resourceIds) === 1
-                        ? 'The selected resource is unavailable during this time.'
-                        : 'Unavailable vehicles: '.implode(', ', $names).'.',
-                    'conflict' => true,
-                    'reason' => 'maintenance',
-                    'unavailable_vehicles' => $maintenanceResources->map(fn ($item) => [
-                        'resource_id' => $item->resource_id,
-                        'name' => $item->name,
-                    ])->all(),
-                    'alternatives' => $alternatives,
-                ], 409);
-            }
-
             /*
             |--------------------------------------------------------------------------
             | Create Booking
             |--------------------------------------------------------------------------
             */
 
-            $result = DB::transaction(function () use ($user, $validated, $resource, $resourceId, $resourceIds, $selectedResources, $resources) {
-                Resource::whereIn('resource_id', $resourceIds)
+            $result = DB::transaction(function () use ($user, $validated, $resourceId, $resourceIds) {
+                $lockedResources = Resource::whereIn('resource_id', $resourceIds)
                     ->orderBy('resource_id')
                     ->lockForUpdate()
-                    ->get();
+                    ->get()
+                    ->keyBy('resource_id');
 
-                $approvedConflicts = $this->conflictsForResources(
-                    $resourceIds,
-                    $validated['start_date'],
-                    $validated['end_date'],
-                    $validated['start_time'] ?? null,
-                    $validated['end_time'] ?? null,
-                    null,
-                    ['approved']
-                );
-                if ($approvedConflicts !== []) {
-                    return ['response' => $this->bookingConflictResponse(
-                        $approvedConflicts,
-                        $resourceIds,
-                        $resources,
-                        $validated['start_date'],
-                        $validated['end_date'],
-                        $validated['start_time'] ?? null,
-                        $validated['end_time'] ?? null,
-                        'approved'
-                    )];
+                if ($lockedResources->count() !== count($resourceIds)) {
+                    return ['response' => response()->json([
+                        'message' => 'One or more selected resources are unavailable.',
+                    ], 422)];
                 }
 
-                $pendingConflicts = $this->conflictsForResources(
+                $selectedResources = collect($resourceIds)->map(
+                    fn ($id) => $lockedResources->get($id)
+                );
+                $resource = $selectedResources->first();
+
+                if (isset($validated['resource_ids']) && $selectedResources->contains(
+                    fn ($selectedResource) => strtolower($selectedResource->type) !== 'vehicle'
+                )) {
+                    return ['response' => response()->json([
+                        'message' => 'Only utility vehicles may be requested together.',
+                        'errors' => ['resource_ids' => ['Only utility vehicles may be requested together.']],
+                    ], 422)];
+                }
+
+                $maintenanceResources = $selectedResources
+                    ->filter(fn ($selectedResource) => $selectedResource->status !== 'available')
+                    ->values();
+                if ($maintenanceResources->isNotEmpty()) {
+                    return [
+                        'maintenance_resources' => $maintenanceResources,
+                        'resources' => $selectedResources,
+                    ];
+                }
+
+                foreach ($selectedResources as $selectedResource) {
+                    $restriction = app(BookingAvailabilityService::class)->scheduleRestriction(
+                        $selectedResource,
+                        $validated['start_date'],
+                        $validated['end_date'],
+                        $validated['start_time'] ?? null,
+                        $validated['end_time'] ?? null
+                    );
+
+                    if ($restriction) {
+                        return [
+                            'restriction' => $restriction,
+                            'restricted_resource' => $selectedResource,
+                            'resources' => $selectedResources,
+                        ];
+                    }
+                }
+
+                $conflicts = $this->conflictsForResources(
                     $resourceIds,
                     $validated['start_date'],
                     $validated['end_date'],
                     $validated['start_time'] ?? null,
                     $validated['end_time'] ?? null,
-                    null,
-                    ['pending']
+                    null
                 );
-                $bookingStatus = $validated['status'] ?? 'pending';
-                $acceptPendingConflicts = (bool) ($validated['accept_pending_conflicts'] ?? false);
-                if (
-                    $pendingConflicts !== [] &&
-                    ($bookingStatus !== 'pending' || ! $acceptPendingConflicts)
-                ) {
-                    return ['response' => $this->bookingConflictResponse(
-                        $pendingConflicts,
-                        $resourceIds,
-                        $resources,
-                        $validated['start_date'],
-                        $validated['end_date'],
-                        $validated['start_time'] ?? null,
-                        $validated['end_time'] ?? null,
-                        'pending'
-                    )];
+                if ($conflicts !== []) {
+                    return [
+                        'conflicts' => $conflicts,
+                        'resources' => $lockedResources,
+                    ];
                 }
 
                 $booking = BookingRequest::create([
@@ -699,7 +687,7 @@ class BookingController extends Controller
                     'cell_number' => $validated['cell_number'] ?? null,
                     'address' => $validated['address'] ?? null,
                     'email' => ($validated['email'] ?? null) ?: ($user->email ?? 'N/A'),
-                    'status' => $validated['status'] ?? 'pending',
+                    'status' => 'confirmed',
                     'attendees' => $validated['attendees'] ?? null,
                     'priority' => $validated['priority'] ?? 'normal',
                 ]);
@@ -715,14 +703,72 @@ class BookingController extends Controller
                 $referenceId = 'JBG-'.date('Y').'-'.str_pad($booking->booking_id, 4, '0', STR_PAD_LEFT);
                 $booking->update(['reference_id' => $referenceId]);
 
-                return ['booking' => $booking];
+                return ['booking' => $booking, 'resources' => $selectedResources];
             });
             if (isset($result['response'])) {
                 return $result['response'];
             }
-            $booking = $result['booking'];
+            if (isset($result['maintenance_resources'])) {
+                $selectedResources = $result['resources'];
+                $resource = $selectedResources->first();
+                $alternatives = $this->findAvailableAlternatives(
+                    $resource->resource_type,
+                    $validated['start_date'],
+                    $validated['end_date'],
+                    $validated['start_time'] ?? null,
+                    $validated['end_time'] ?? null,
+                    $resourceId,
+                    $resourceIds
+                );
+                $names = $result['maintenance_resources']->pluck('name')->all();
 
-            // Notify administrators of new pending booking request
+                return response()->json([
+                    'message' => count($resourceIds) === 1
+                        ? 'The selected resource is unavailable during this time.'
+                        : 'Unavailable vehicles: '.implode(', ', $names).'.',
+                    'conflict' => true,
+                    'reason' => 'maintenance',
+                    'unavailable_vehicles' => $result['maintenance_resources']->map(fn ($item) => [
+                        'resource_id' => $item->resource_id,
+                        'name' => $item->name,
+                    ])->all(),
+                    'alternatives' => $alternatives,
+                    'recommendations' => $this->resourceRecommendations(
+                        $alternatives,
+                        $resourceId,
+                        $validated['start_date'],
+                        $validated['end_date'],
+                        $validated['start_time'] ?? null,
+                        $validated['end_time'] ?? null
+                    ),
+                ], 409);
+            }
+            if (isset($result['restriction'])) {
+                return $this->scheduleRestrictionResponse(
+                    $result['restriction'],
+                    $result['restricted_resource'],
+                    $resourceIds,
+                    $validated['start_date'],
+                    $validated['end_date'],
+                    $validated['start_time'] ?? null,
+                    $validated['end_time'] ?? null
+                );
+            }
+            if (isset($result['conflicts'])) {
+                return $this->bookingConflictResponse(
+                    $result['conflicts'],
+                    $resourceIds,
+                    $result['resources'],
+                    $validated['start_date'],
+                    $validated['end_date'],
+                    $validated['start_time'] ?? null,
+                    $validated['end_time'] ?? null
+                );
+            }
+            $booking = $result['booking'];
+            $selectedResources = $result['resources'];
+
+            // Notify administrators of a booking confirmed automatically.
             $admins = User::where('role', 'admin')->get();
             $resourceName = implode(', ', $selectedResources->pluck('name')->all());
             $requesterName = $booking->full_name ?? ($user->full_name ?? 'Unknown');
@@ -731,19 +777,27 @@ class BookingController extends Controller
                 Notification::create([
                     'booking_id' => $booking->booking_id,
                     'user_id' => $admin->user_id,
-                    'type' => 'BOOKING_REQUEST',
-                    'title' => 'New Booking Request',
-                    'message' => "{$requesterName} requested '{$resourceName}' ({$booking->start_date} to {$booking->end_date}).",
+                    'type' => 'BOOKING_CONFIRMED',
+                    'title' => 'Booking Confirmed',
+                    'message' => "{$requesterName}'s booking for '{$resourceName}' was confirmed ({$booking->start_date} to {$booking->end_date}).",
                     'is_read' => false,
                 ]);
             }
 
+            Notification::create([
+                'booking_id' => $booking->booking_id,
+                'user_id' => $user->user_id,
+                'type' => 'BOOKING_CONFIRMED',
+                'title' => 'Booking Confirmed',
+                'message' => "Your booking for '{$resourceName}' has been confirmed.",
+                'is_read' => false,
+            ]);
+
             app(ActivityLogger::class)->record(
                 $user,
-                $booking->status === 'approved' ? 'booking.allocated' : 'booking.requested',
+                'booking.confirmed',
                 sprintf(
-                    '%s booking #%d for %s (%s to %s).',
-                    $booking->status === 'approved' ? 'Directly allocated' : 'Requested',
+                    'Automatically confirmed booking #%d for %s (%s to %s).',
                     $booking->booking_id,
                     $resourceName,
                     $booking->start_date,
@@ -754,8 +808,32 @@ class BookingController extends Controller
                 ['status' => $booking->status, 'resource_name' => $resourceName]
             );
 
+            $emailNotificationSent = false;
+            $emailNotificationMessage = null;
+            try {
+                $recipientEmail = $booking->email;
+                if (! is_string($recipientEmail) || ! filter_var($recipientEmail, FILTER_VALIDATE_EMAIL)) {
+                    $recipientEmail = $user->email;
+                }
+
+                if ($recipientEmail && filter_var($recipientEmail, FILTER_VALIDATE_EMAIL)) {
+                    Mail::mailer('brevo')->to($recipientEmail)->send(new BookingApproved($booking, $user));
+                    $emailNotificationSent = true;
+                } else {
+                    $emailNotificationMessage = 'No valid requestor email address is available.';
+                }
+            } catch (Exception $e) {
+                Log::error('Failed to send booking confirmation email: '.$e->getMessage(), [
+                    'booking_id' => $booking->booking_id,
+                ]);
+                $emailNotificationMessage = 'The booking was confirmed, but its email notification could not be sent. Check the backend mail configuration.';
+            }
+
             return response()->json(
-                $booking->load(['resource', 'user', 'vehicles']),
+                array_merge($booking->load(['resource', 'user', 'vehicles'])->toArray(), [
+                    'email_notification_sent' => $emailNotificationSent,
+                    'email_notification_message' => $emailNotificationMessage,
+                ]),
                 201
             );
         } catch (ValidationException $e) {
@@ -790,7 +868,7 @@ class BookingController extends Controller
             $validated = $request->validate([
                 'status' => [
                     'required',
-                    'in:approved,rejected',
+                    'in:confirmed,approved,rejected',
                 ],
 
                 'remarks' => [
@@ -798,19 +876,43 @@ class BookingController extends Controller
                     'string',
                 ],
             ]);
+            $newStatus = $validated['status'] === 'approved'
+                ? 'confirmed'
+                : $validated['status'];
 
-            $result = DB::transaction(function () use ($booking, $validated, $user) {
+            $result = DB::transaction(function () use ($booking, $validated, $user, $newStatus) {
                 $lockedBooking = BookingRequest::where('booking_id', $booking->booking_id)
                     ->lockForUpdate()
                     ->firstOrFail();
                 $lockedBooking->load('vehicles');
 
-                if ($validated['status'] === 'approved') {
+                if ($newStatus === 'confirmed') {
                     $bookingResourceIds = $this->resourceIdsForBooking($lockedBooking);
                     Resource::whereIn('resource_id', $bookingResourceIds)
                         ->orderBy('resource_id')
                         ->lockForUpdate()
                         ->get();
+
+                    foreach ($bookingResourceIds as $resourceId) {
+                        $resource = Resource::find($resourceId);
+                        $restriction = $resource
+                            ? app(BookingAvailabilityService::class)->scheduleRestriction(
+                                $resource,
+                                Carbon::parse($lockedBooking->start_date)->toDateString(),
+                                Carbon::parse($lockedBooking->end_date)->toDateString(),
+                                $lockedBooking->start_time,
+                                $lockedBooking->end_time
+                            )
+                            : null;
+
+                        if ($restriction) {
+                            return [
+                                'booking' => $lockedBooking,
+                                'restriction' => $restriction,
+                                'resource_ids' => $bookingResourceIds,
+                            ];
+                        }
+                    }
 
                     $conflicts = $this->conflictsForResources(
                         $bookingResourceIds,
@@ -818,8 +920,7 @@ class BookingController extends Controller
                         Carbon::parse($lockedBooking->end_date)->toDateString(),
                         $lockedBooking->start_time,
                         $lockedBooking->end_time,
-                        $lockedBooking->booking_id,
-                        ['approved']
+                        $lockedBooking->booking_id
                     );
 
                     if ($conflicts !== []) {
@@ -831,25 +932,32 @@ class BookingController extends Controller
                     }
                 }
 
-                $lockedBooking->update(['status' => $validated['status']]);
+                $lockedBooking->update(['status' => $newStatus]);
                 Approval::create([
                     'booking_id' => $lockedBooking->booking_id,
                     'admin_id' => $user->user_id,
-                    'action' => $validated['status'],
+                    'action' => $newStatus,
                     'remarks' => $validated['remarks'] ?? null,
                 ]);
 
-                return ['booking' => $lockedBooking, 'conflicts' => []];
+                return ['booking' => $lockedBooking, 'conflicts' => [], 'restriction' => null];
             });
             $booking = $result['booking'];
+
+            if ($result['restriction'] ?? null) {
+                return response()->json([
+                    'message' => $result['restriction']['message'],
+                    'reason' => $result['restriction']['reason'],
+                ], 409);
+            }
 
             if ($result['conflicts'] !== []) {
                 $conflicts = $result['conflicts'];
 
                 return response()->json([
                     'message' => count($result['resource_ids']) === 1
-                        ? 'Cannot approve this booking because the resource conflicts with an approved booking or its turnaround buffer.'
-                        : 'Cannot approve this booking because selected vehicles conflict with approved bookings or their turnaround buffers.',
+                        ? 'Cannot confirm this booking because the resource conflicts with an existing confirmed booking or its turnaround buffer.'
+                        : 'Cannot confirm this booking because selected vehicles conflict with confirmed bookings or their turnaround buffers.',
                     'conflict' => true,
                     'unavailable_vehicles' => array_map(
                         fn ($item) => [
@@ -872,7 +980,6 @@ class BookingController extends Controller
                     ),
                     'suggestions' => $this->findAvailableScheduleSuggestions(
                         $result['resource_ids'],
-                        $conflicts,
                         Carbon::parse($booking->start_date)->toDateString(),
                         Carbon::parse($booking->end_date)->toDateString(),
                         $booking->start_time,
@@ -889,24 +996,24 @@ class BookingController extends Controller
             Notification::create([
                 'booking_id' => $booking->booking_id,
                 'user_id' => $booking->user_id,
-                'message' => "Your booking request for '{$resourceName}' has been {$validated['status']}.",
+                'message' => "Your booking request for '{$resourceName}' has been {$newStatus}.",
                 'is_read' => false,
-                'type' => $validated['status'] === 'approved' ? 'BOOKING_APPROVED' : 'BOOKING_REJECTED',
-                'title' => $validated['status'] === 'approved' ? 'Booking Approved' : 'Booking Rejected',
+                'type' => $newStatus === 'confirmed' ? 'BOOKING_CONFIRMED' : 'BOOKING_REJECTED',
+                'title' => $newStatus === 'confirmed' ? 'Booking Confirmed' : 'Booking Rejected',
             ]);
 
             app(ActivityLogger::class)->record(
                 $user,
-                'booking.'.$validated['status'],
+                'booking.'.$newStatus,
                 sprintf(
                     '%s booking #%d for %s.',
-                    ucfirst($validated['status']),
+                    ucfirst($newStatus),
                     $booking->booking_id,
                     $resourceName
                 ),
                 'booking',
                 $booking->booking_id,
-                ['status' => $validated['status'], 'resource_name' => $resourceName]
+                ['status' => $newStatus, 'resource_name' => $resourceName]
             );
 
             $emailNotificationSent = false;
@@ -919,7 +1026,7 @@ class BookingController extends Controller
                 }
 
                 if ($requester && $recipientEmail && filter_var($recipientEmail, FILTER_VALIDATE_EMAIL)) {
-                    if ($validated['status'] === 'approved') {
+                    if ($newStatus === 'confirmed') {
                         Mail::mailer('brevo')->to($recipientEmail)->send(new BookingApproved($booking, $requester));
                     } else {
                         Mail::mailer('brevo')->to($recipientEmail)->send(new BookingRejected(
@@ -979,12 +1086,12 @@ class BookingController extends Controller
                     return response()->json(['message' => 'Forbidden.'], 403);
                 }
 
-                if (! in_array($booking->status, ['pending', 'approved'], true)) {
-                    return response()->json(['message' => 'Barangay admins may only remove pending or approved bookings.'], 403);
+                if (! in_array($booking->status, ['pending', 'confirmed'], true)) {
+                    return response()->json(['message' => 'Barangay admins may only remove pending or confirmed bookings.'], 403);
                 }
 
                 if ($booking->user?->barangay !== $user->barangay) {
-                    return response()->json(['message' => 'You can only remove pending or approved bookings from your barangay.'], 403);
+                    return response()->json(['message' => 'You can only remove pending or confirmed bookings from your barangay.'], 403);
                 }
             }
 
@@ -1070,8 +1177,7 @@ class BookingController extends Controller
         $endDate,
         $startTime,
         $endTime,
-        $excludeBookingId = null,
-        array $statuses = ['pending', 'approved']
+        $excludeBookingId = null
     ): array {
         $conflicts = [];
         foreach ($resourceIds as $resourceId) {
@@ -1081,9 +1187,7 @@ class BookingController extends Controller
                 $endDate,
                 $startTime,
                 $endTime,
-                $excludeBookingId,
-                null,
-                $statuses
+                $excludeBookingId
             );
             if (! $booking) {
                 continue;
@@ -1101,69 +1205,18 @@ class BookingController extends Controller
 
     private function findAvailableScheduleSuggestions(
         array $resourceIds,
-        array $conflicts,
         $startDate,
         $endDate,
         $startTime,
         $endTime
     ): array {
-        $candidates = [];
-
-        foreach ($conflicts as $conflict) {
-            $candidates = array_merge(
-                $candidates,
-                $this->findTimeSuggestions(
-                    $conflict['resource_id'],
-                    $startDate,
-                    $endDate,
-                    $startTime,
-                    $endTime,
-                    $conflict['booking']
-                )
-            );
-        }
-
-        $suggestions = [];
-        foreach ($candidates as $candidate) {
-            $candidateStart = Carbon::parse($candidate['start_time']);
-            $candidateEnd = Carbon::parse($candidate['end_time']);
-            $candidateStartTime = $startTime ? $candidateStart->format('H:i:s') : null;
-            $candidateEndTime = $endTime ? $candidateEnd->format('H:i:s') : null;
-
-            $availableForEveryResource = true;
-            foreach ($resourceIds as $resourceId) {
-                if ($this->hasBookingConflict(
-                    $resourceId,
-                    $candidateStart->toDateString(),
-                    $candidateEnd->toDateString(),
-                    $candidateStartTime,
-                    $candidateEndTime,
-                    null,
-                    null,
-                    ['approved']
-                )) {
-                    $availableForEveryResource = false;
-                    break;
-                }
-            }
-
-            if ($availableForEveryResource) {
-                $suggestions[] = $candidate;
-            }
-        }
-
-        usort(
-            $suggestions,
-            fn ($a, $b) => strcmp($a['start_time'], $b['start_time'])
+        return $this->findAvailableTimeSuggestions(
+            $resourceIds,
+            $startDate,
+            $endDate,
+            $startTime,
+            $endTime
         );
-
-        $uniqueSuggestions = [];
-        foreach ($suggestions as $suggestion) {
-            $key = $suggestion['start_time'].'|'.$suggestion['end_time'];
-            $uniqueSuggestions[$key] = $suggestion;
-        }
-
-        return array_slice(array_values($uniqueSuggestions), 0, 3);
     }
 
     private function bookingConflictResponse(
@@ -1173,8 +1226,7 @@ class BookingController extends Controller
         $startDate,
         $endDate,
         $startTime,
-        $endTime,
-        string $conflictType
+        $endTime
     ) {
         $firstConflict = $conflicts[0];
         $booking = $firstConflict['booking'];
@@ -1184,36 +1236,29 @@ class BookingController extends Controller
 
         if ($resource) {
             $alternatives = $this->findAvailableAlternatives(
-                $resource->type,
+                $resource->resource_type,
                 $startDate,
                 $endDate,
                 $startTime,
                 $endTime,
-                $resource->resource_id
-            );
-            $suggestions = $this->findTimeSuggestions(
                 $resource->resource_id,
+                $resourceIds
+            );
+            $suggestions = $this->findAvailableTimeSuggestions(
+                $resourceIds,
                 $startDate,
                 $endDate,
                 $startTime,
-                $endTime,
-                $booking
+                $endTime
             );
         }
 
-        $pendingConflict = $conflictType === 'pending';
-
         return response()->json([
-            'message' => $pendingConflict
-                ? (count($resourceIds) === 1
-                    ? 'A pending request overlaps this time slot. Review it before continuing.'
-                    : 'Pending requests overlap these selected vehicles: '.implode(', ', array_column($conflicts, 'resource_name')).'.')
-                : (count($resourceIds) === 1
-                    ? 'The requested time slot conflicts with an existing reservation.'
-                    : 'Unavailable vehicles: '.implode(', ', array_column($conflicts, 'resource_name')).'.'),
+            'message' => count($resourceIds) === 1
+                ? 'The requested time slot conflicts with an existing confirmed booking.'
+                : 'Unavailable vehicles: '.implode(', ', array_column($conflicts, 'resource_name')).'.',
             'conflict' => true,
-            'conflict_type' => $conflictType,
-            'pending_conflicts_required' => $pendingConflict,
+            'conflict_type' => 'confirmed',
             'unavailable_vehicles' => array_map(
                 fn ($item) => [
                     'resource_id' => $item['resource_id'],
@@ -1222,19 +1267,6 @@ class BookingController extends Controller
                 ],
                 $conflicts
             ),
-            'pending_conflicts' => $pendingConflict
-                ? array_map(
-                    fn ($item) => [
-                        'resource_id' => $item['resource_id'],
-                        'name' => $item['resource_name'],
-                        'start_date' => $item['booking']->start_date,
-                        'end_date' => $item['booking']->end_date,
-                        'start_time' => $item['booking']->start_time,
-                        'end_time' => $item['booking']->end_time,
-                    ],
-                    $conflicts
-                )
-                : [],
             'conflicting_booking' => [
                 'start_date' => $booking->start_date,
                 'end_date' => $booking->end_date,
@@ -1246,7 +1278,128 @@ class BookingController extends Controller
             ],
             'alternatives' => $alternatives,
             'suggestions' => $suggestions,
+            'recommendations' => $resource
+                ? $this->resourceRecommendations(
+                    $alternatives,
+                    $resource->resource_id,
+                    $startDate,
+                    $endDate,
+                    $startTime,
+                    $endTime,
+                    $suggestions
+                )
+                : [],
         ], 409);
+    }
+
+    private function scheduleRestrictionResponse(
+        array $restriction,
+        Resource $resource,
+        array $resourceIds,
+        $startDate,
+        $endDate,
+        $startTime,
+        $endTime
+    ) {
+        $alternatives = $this->findAvailableAlternatives(
+            $resource->resource_type,
+            $startDate,
+            $endDate,
+            $startTime,
+            $endTime,
+            $resource->resource_id,
+            $resourceIds
+        );
+        $suggestions = $this->findAvailableTimeSuggestions(
+            $resourceIds,
+            $startDate,
+            $endDate,
+            $startTime,
+            $endTime
+        );
+
+        return response()->json([
+            'message' => $restriction['message'],
+            'conflict' => true,
+            'reason' => $restriction['reason'],
+            'unavailable_vehicles' => [[
+                'resource_id' => $resource->resource_id,
+                'name' => $resource->name,
+            ]],
+            'alternatives' => $alternatives,
+            'recommendations' => $this->resourceRecommendations(
+                $alternatives,
+                $resource->resource_id,
+                $startDate,
+                $endDate,
+                $startTime,
+                $endTime,
+                $suggestions
+            ),
+        ], 409);
+    }
+
+    private function resourceRecommendations(
+        array $alternatives,
+        int $replacesResourceId,
+        $startDate,
+        $endDate,
+        $startTime,
+        $endTime,
+        array $timeSuggestions = []
+    ): array {
+        $requestedAt = Carbon::parse($startDate.' '.($startTime ?: '08:00'));
+        $recommendations = [];
+
+        foreach ($alternatives as $alternative) {
+            $recommendations[] = [
+                'resource' => $alternative,
+                'replaces_resource_id' => $replacesResourceId,
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+                'start_time' => $startTime,
+                'end_time' => $endTime,
+                'label' => 'Comparable resource, same time',
+                '_distance' => 0,
+            ];
+        }
+
+        $currentResource = Resource::withTrashed()->find($replacesResourceId);
+        foreach ($timeSuggestions as $suggestion) {
+            $candidateStart = Carbon::parse($suggestion['start_time']);
+            $candidateEnd = Carbon::parse($suggestion['end_time']);
+            $recommendations[] = [
+                'resource' => [
+                    'resource_id' => $replacesResourceId,
+                    'name' => $currentResource?->name ?? 'Selected resource',
+                    'type' => $currentResource?->type,
+                    'resource_type' => $currentResource?->resource_type,
+                    'status' => $currentResource?->status,
+                ],
+                'replaces_resource_id' => null,
+                'start_date' => $candidateStart->toDateString(),
+                'end_date' => $candidateEnd->toDateString(),
+                'start_time' => $startTime ? $candidateStart->format('H:i') : null,
+                'end_time' => $endTime ? $candidateEnd->format('H:i') : null,
+                'label' => $suggestion['label'],
+                '_distance' => abs($requestedAt->diffInSeconds($candidateStart)),
+            ];
+        }
+
+        usort(
+            $recommendations,
+            fn (array $left, array $right) => ($left['_distance'] <=> $right['_distance'])
+                ?: strcmp($left['resource']['name'] ?? '', $right['resource']['name'] ?? '')
+        );
+
+        return array_map(
+            function (array $recommendation): array {
+                unset($recommendation['_distance']);
+
+                return $recommendation;
+            },
+            array_slice($recommendations, 0, 5)
+        );
     }
 
     private function bookingsForResource($resourceId)
@@ -1259,7 +1412,7 @@ class BookingController extends Controller
     }
 
     /**
-     * Check pending and approved bookings using datetime interval overlap.
+     * Check confirmed bookings using datetime interval overlap.
      * Existing reservations block the resource for its configured buffer
      * before and after their scheduled interval.
      *
@@ -1278,51 +1431,21 @@ class BookingController extends Controller
         $startTime,
         $endTime,
         $excludeBookingId = null,
-        $bufferMinutes = null,
-        array $statuses = ['pending', 'approved']
+        $bufferMinutes = null
     ) {
         if (! $resourceId) {
             return null;
         }
 
-        $bufferMinutes ??= $this->bufferMinutesForResource($resourceId);
-        $bufferDays = intdiv($bufferMinutes, 1440) + ($bufferMinutes > 0 ? 1 : 0);
-
-        [$requestedStart, $requestedEnd] = $this->bookingDateTimeRange(
-            $startDate,
-            $endDate,
+        return app(BookingAvailabilityService::class)->findConfirmedConflict(
+            (int) $resourceId,
+            (string) $startDate,
+            (string) $endDate,
             $startTime,
-            $endTime
+            $endTime,
+            $excludeBookingId,
+            $bufferMinutes
         );
-
-        $candidates = $this->bookingsForResource($resourceId)
-            ->whereIn('status', $statuses)
-            ->whereDate('start_date', '<=', Carbon::parse($endDate)->addDays($bufferDays)->toDateString())
-            ->whereDate('end_date', '>=', Carbon::parse($startDate)->subDays($bufferDays)->toDateString())
-            ->when(
-                $excludeBookingId !== null,
-                fn ($query) => $query->where('booking_id', '!=', $excludeBookingId)
-            )
-            ->orderBy('start_date')
-            ->orderBy('start_time')
-            ->get();
-
-        foreach ($candidates as $c) {
-            [$existingStart, $existingEnd] = $this->bookingDateTimeRange(
-                Carbon::parse($c->start_date)->toDateString(),
-                Carbon::parse($c->end_date)->toDateString(),
-                $c->start_time,
-                $c->end_time
-            );
-            $blockingStart = $existingStart->copy()->subMinutes($bufferMinutes);
-            $blockingEnd = $existingEnd->copy()->addMinutes($bufferMinutes);
-
-            if ($blockingStart->lt($requestedEnd) && $blockingEnd->gt($requestedStart)) {
-                return $c;
-            }
-        }
-
-        return null;
     }
 
     /**
@@ -1344,133 +1467,172 @@ class BookingController extends Controller
     }
 
     /**
-     * Suggest a later slot on the requested start date and a later date with
-     * the same requested time and duration.
+     * Find the closest available schedule alternatives for every selected resource.
      */
-    private function findTimeSuggestions(
-        $resourceId,
-        $startDate,
-        $endDate,
-        $startTime,
-        $endTime,
-        BookingRequest $conflict
-    ) {
-        $bufferMinutes = $this->bufferMinutesForResource($resourceId);
-        [$requestedStart, $requestedEnd] = $this->bookingDateTimeRange(
-            $startDate,
-            $endDate,
-            $startTime,
-            $endTime
-        );
+    private function findAvailableTimeSuggestions(
+        array $resourceIds,
+        string $startDate,
+        string $endDate,
+        ?string $startTime,
+        ?string $endTime
+    ): array {
+        if ($resourceIds === []) {
+            return [];
+        }
+
+        $resources = Resource::whereIn('resource_id', $resourceIds)
+            ->get()
+            ->keyBy('resource_id');
+
+        if ($resources->count() !== count($resourceIds) || $resources->contains(
+            fn (Resource $resource) => $resource->status !== 'available'
+        )) {
+            return [];
+        }
+
+        $availability = app(BookingAvailabilityService::class);
+        $hasTimes = $startTime !== null && $endTime !== null;
+        $requestedStart = $hasTimes
+            ? Carbon::parse($startDate.' '.$startTime)
+            : Carbon::parse($startDate)->startOfDay();
+        $requestedEnd = $hasTimes
+            ? Carbon::parse($endDate.' '.$endTime)
+            : Carbon::parse($endDate)->endOfDay();
         $durationSeconds = $requestedStart->diffInSeconds($requestedEnd);
         if ($durationSeconds <= 0) {
             return [];
         }
 
+        $daySpan = Carbon::parse($startDate)->startOfDay()
+            ->diffInDays(Carbon::parse($endDate)->startOfDay());
+        $requestedMinute = ($requestedStart->hour * 60) + $requestedStart->minute;
         $suggestions = [];
-        [, $conflictEnd] = $this->bookingDateTimeRange(
-            Carbon::parse($conflict->start_date)->toDateString(),
-            Carbon::parse($conflict->end_date)->toDateString(),
-            $conflict->start_time,
-            $conflict->end_time
-        );
+        $firstResource = $resources->get($resourceIds[0]);
 
-        $sameDayStart = $requestedStart->copy()->startOfDay();
-        $sameDayEnd = $sameDayStart->copy()->endOfDay();
-        $candidateStart = $conflictEnd->copy()->addMinutes($bufferMinutes);
-        if ($candidateStart->lt($requestedStart)) {
-            $candidateStart = $requestedStart->copy();
-        }
-
-        while (
-            $candidateStart->isSameDay($sameDayStart) &&
-            $candidateStart->copy()->addSeconds($durationSeconds)->lte($sameDayEnd)
-        ) {
-            $candidateEnd = $candidateStart->copy()->addSeconds($durationSeconds);
-            $candidateStartTime = $startTime ? $candidateStart->format('H:i:s') : null;
-            $candidateEndTime = $endTime ? $candidateEnd->format('H:i:s') : null;
-            $nextConflict = $this->hasBookingConflict(
-                $resourceId,
-                $candidateStart->toDateString(),
-                $candidateEnd->toDateString(),
-                $candidateStartTime,
-                $candidateEndTime,
-                null,
-                $bufferMinutes
-            );
-
-            if (! $nextConflict) {
-                $suggestions[] = [
-                    'start_time' => $candidateStart->format('Y-m-d H:i:s'),
-                    'end_time' => $candidateEnd->format('Y-m-d H:i:s'),
-                    'label' => 'Same day, later slot',
-                ];
-                break;
+        for ($dayOffset = 0; $dayOffset <= 30 && count($suggestions) < 5; $dayOffset++) {
+            if (! $hasTimes && $dayOffset === 0) {
+                continue;
             }
 
-            [, $nextConflictEnd] = $this->bookingDateTimeRange(
-                Carbon::parse($nextConflict->start_date)->toDateString(),
-                Carbon::parse($nextConflict->end_date)->toDateString(),
-                $nextConflict->start_time,
-                $nextConflict->end_time
-            );
-            $candidateStart = $nextConflictEnd->copy()->addMinutes($bufferMinutes);
-        }
-
-        $nextDate = $requestedStart->copy()->addDay()->startOfDay();
-        $nextDate->setTime(
-            $requestedStart->hour,
-            $requestedStart->minute,
-            $requestedStart->second
-        );
-
-        $lastBookedDate = $this->bookingsForResource($resourceId)
-            ->whereIn('status', ['pending', 'approved'])
-            ->max('end_date');
-        $lastSearchDate = Carbon::parse($lastBookedDate ?: $startDate)
-            ->startOfDay()
-            ->addDay();
-        if ($lastSearchDate->lt($nextDate)) {
-            $lastSearchDate = $nextDate->copy();
-        }
-
-        while ($nextDate->lte($lastSearchDate)) {
-            $candidateEnd = $nextDate->copy()->addSeconds($durationSeconds);
-            $candidateStartTime = $startTime ? $nextDate->format('H:i:s') : null;
-            $candidateEndTime = $endTime ? $candidateEnd->format('H:i:s') : null;
-
-            if (! $this->hasBookingConflict(
-                $resourceId,
-                $nextDate->toDateString(),
-                $candidateEnd->toDateString(),
-                $candidateStartTime,
-                $candidateEndTime,
-                null,
-                $bufferMinutes
-            )) {
-                $suggestions[] = [
-                    'start_time' => $nextDate->format('Y-m-d H:i:s'),
-                    'end_time' => $candidateEnd->format('Y-m-d H:i:s'),
-                    'label' => 'Next available day, same time slot',
-                ];
-                break;
+            $candidateDay = Carbon::parse($startDate)->startOfDay()->addDays($dayOffset);
+            $hours = $availability->operatingHoursFor($firstResource, $candidateDay);
+            if ($hours === null) {
+                continue;
             }
 
-            $nextDate->addDay();
+            if (! $hasTimes) {
+                $candidateStart = $candidateDay->copy();
+                $candidateEnd = $candidateStart->copy()->addDays($daySpan)->endOfDay();
+
+                if ($this->scheduleCandidateIsAvailable(
+                    $resources,
+                    $resourceIds,
+                    $candidateStart,
+                    $candidateEnd,
+                    null,
+                    null
+                )) {
+                    $suggestions[] = [
+                        'start_time' => $candidateStart->format('Y-m-d H:i:s'),
+                        'end_time' => $candidateEnd->format('Y-m-d H:i:s'),
+                        'label' => 'Next available day, same time slot',
+                    ];
+                }
+
+                continue;
+            }
+
+            $openMinute = $this->timeToMinutes($hours['open']);
+            $closeMinute = $this->timeToMinutes($hours['close']);
+            $candidateMinute = max($openMinute, $requestedMinute);
+
+            if ($dayOffset === 0) {
+                $candidateMinute = max($openMinute, $requestedMinute + 30);
+            } elseif ($requestedMinute >= $closeMinute) {
+                $candidateMinute = $openMinute;
+            }
+
+            while ($candidateMinute < $closeMinute) {
+                $candidateStart = $candidateDay->copy()->setTime(
+                    intdiv($candidateMinute, 60),
+                    $candidateMinute % 60
+                );
+                $candidateEnd = $candidateStart->copy()->addSeconds($durationSeconds);
+                $candidateStartTime = $candidateStart->format('H:i:s');
+                $candidateEndTime = $candidateEnd->format('H:i:s');
+
+                if ($this->scheduleCandidateIsAvailable(
+                    $resources,
+                    $resourceIds,
+                    $candidateStart,
+                    $candidateEnd,
+                    $candidateStartTime,
+                    $candidateEndTime
+                )) {
+                    $suggestions[] = [
+                        'start_time' => $candidateStart->format('Y-m-d H:i:s'),
+                        'end_time' => $candidateEnd->format('Y-m-d H:i:s'),
+                        'label' => $dayOffset === 0
+                            ? 'Same day, later slot'
+                            : 'Next available day, same time slot',
+                    ];
+                    break;
+                }
+
+                $candidateMinute += 30;
+            }
         }
 
         return $suggestions;
     }
 
+    private function scheduleCandidateIsAvailable(
+        $resources,
+        array $resourceIds,
+        Carbon $candidateStart,
+        Carbon $candidateEnd,
+        ?string $startTime,
+        ?string $endTime
+    ): bool {
+        foreach ($resourceIds as $resourceId) {
+            $resource = $resources->get($resourceId);
+            if (! $resource) {
+                return false;
+            }
+
+            if (app(BookingAvailabilityService::class)->scheduleRestriction(
+                $resource,
+                $candidateStart->toDateString(),
+                $candidateEnd->toDateString(),
+                $startTime,
+                $endTime
+            )) {
+                return false;
+            }
+
+            if ($this->hasBookingConflict(
+                $resourceId,
+                $candidateStart->toDateString(),
+                $candidateEnd->toDateString(),
+                $startTime,
+                $endTime
+            )) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /**
-     * Greedily find available alternative resources of the same type
+     * Find available alternative resources with the same resource subtype
      * during the requested time window.
      *
-     * Iterates through all active resources of the given type (excluding
+     * Iterates through all active resources of the given subtype (excluding
      * the specified resource), testing each against hasBookingConflict().
-     * Returns all candidates that have no conflicts.
+     * Returns up to five available candidates in a deterministic order.
      *
-     * @param  string  $resourceType  'vehicle' or 'facility'
+     * @param  string  $resourceType  A resource subtype such as 'gym' or 'heavy_machine'
      * @param  string  $startDate
      * @param  string  $endDate
      * @param  string|null  $startTime
@@ -1484,16 +1646,32 @@ class BookingController extends Controller
         $endDate,
         $startTime,
         $endTime,
-        $excludeResourceId
+        $excludeResourceId,
+        array $alsoExcludeResourceIds = []
     ) {
-        $candidates = Resource::where('type', $resourceType)
-            ->where('status', '!=', 'maintenance')
+        $requestedResource = Resource::withTrashed()->find($excludeResourceId);
+        if (! $requestedResource) {
+            return [];
+        }
+
+        $candidates = Resource::where('resource_type', $resourceType)
+            ->where('type', $requestedResource->type)
+            ->where('status', 'available')
             ->where('resource_id', '!=', $excludeResourceId)
-            ->get(['resource_id', 'name', 'type', 'status', 'buffer_minutes']);
+            ->whereNotIn('resource_id', $alsoExcludeResourceIds)
+            ->orderBy('name')
+            ->get();
 
         $alternatives = [];
 
         foreach ($candidates as $resource) {
+            $restriction = app(BookingAvailabilityService::class)->scheduleRestriction(
+                $resource,
+                $startDate,
+                $endDate,
+                $startTime,
+                $endTime
+            );
             $conflict = $this->hasBookingConflict(
                 $resource->resource_id,
                 $startDate,
@@ -1504,13 +1682,18 @@ class BookingController extends Controller
                 $resource->buffer_minutes ?? 30
             );
 
-            if (! $conflict) {
+            if (! $conflict && ! $restriction) {
                 $alternatives[] = [
                     'resource_id' => $resource->resource_id,
                     'name' => $resource->name,
                     'type' => $resource->type,
+                    'resource_type' => $resource->resource_type,
                     'status' => $resource->status,
                 ];
+
+                if (count($alternatives) === 5) {
+                    break;
+                }
             }
         }
 
@@ -1533,7 +1716,7 @@ class BookingController extends Controller
 
     /**
      * Find available time slots on a given date that are long enough
-     * for the requested duration. Pending and approved reservations are
+     * for the requested duration. Confirmed reservations are
      * extended by the resource's buffer on both sides.
      */
     private function findAvailableSlots(
@@ -1547,10 +1730,27 @@ class BookingController extends Controller
             return [];
         }
 
-        // Default business hours if no specific time was requested
+        $resource = Resource::find($resourceId);
+        if (! $resource) {
+            return [];
+        }
+
+        $operatingHours = app(BookingAvailabilityService::class)
+            ->operatingHoursFor($resource, Carbon::parse($date));
+        if (! $operatingHours || $resource->blockedPeriods()
+            ->whereDate('start_date', '<=', $date)
+            ->whereDate('end_date', '>=', $date)
+            ->exists()) {
+            return [];
+        }
+
+        $openingMinutes = $this->timeToMinutes($operatingHours['open']);
+        $closingMinutes = $this->timeToMinutes($operatingHours['close']);
+
+        // Default to the resource's operating hours when no time was requested.
         if ($reqStartMins === null && $reqEndMins === null) {
-            $reqStartMins = 8 * 60;   // 08:00
-            $reqEndMins = 18 * 60;    // 18:00
+            $reqStartMins = $openingMinutes;
+            $reqEndMins = $closingMinutes;
         }
 
         $duration = ($reqEndMins ?? 18 * 60) - ($reqStartMins ?? 8 * 60);
@@ -1565,7 +1765,7 @@ class BookingController extends Controller
 
         // Include adjacent dates because resource buffers can cross midnight.
         $bookings = $this->bookingsForResource($resourceId)
-            ->whereIn('status', ['pending', 'approved'])
+            ->where('status', 'confirmed')
             ->whereDate('start_date', '<=', $dayStartDate->copy()->addDays($bufferDays)->toDateString())
             ->whereDate('end_date', '>=', $dayStartDate->copy()->subDays($bufferDays)->toDateString())
             ->orderBy('start_date')
@@ -1616,8 +1816,8 @@ class BookingController extends Controller
         }
 
         // Walk business hours and find gaps >= duration
-        $searchStart = max($dayStart, (int) ($reqStartMins ?? 8 * 60));
-        $searchEnd = min($dayEnd, (int) ($reqEndMins ?? 18 * 60));
+        $searchStart = max($openingMinutes, (int) ($reqStartMins ?? $openingMinutes));
+        $searchEnd = min($closingMinutes, (int) ($reqEndMins ?? $closingMinutes));
         $available = [];
 
         foreach ($merged as $busy) {

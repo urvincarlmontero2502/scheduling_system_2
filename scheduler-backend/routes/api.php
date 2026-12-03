@@ -221,6 +221,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::put('/resources/{resource}', [ResourceController::class, 'update'])
         ->middleware('admin');
 
+    Route::post('/resources/{resource}/blocked-periods', [ResourceController::class, 'storeBlockedPeriod'])
+        ->middleware('admin');
+
+    Route::delete('/resources/{resource}/blocked-periods/{period}', [ResourceController::class, 'destroyBlockedPeriod'])
+        ->middleware('admin');
+
     Route::delete('/resources/{resource}', [ResourceController::class, 'destroy'])
         ->middleware('admin');
 
