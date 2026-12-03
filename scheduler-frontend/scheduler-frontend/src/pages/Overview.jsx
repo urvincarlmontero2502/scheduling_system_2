@@ -188,6 +188,7 @@ export default function Overview() {
               "The selected resource is unavailable during this time.",
             alternatives,
             suggestions: data.suggestions || [],
+            recommendations: data.recommendations || [],
             pendingConflicts: data.pending_conflicts || [],
           });
         }
