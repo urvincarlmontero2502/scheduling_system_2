@@ -185,8 +185,6 @@ export default function Overview() {
       address: payload.address || null,
       attendees: payload.attendees ? Number(payload.attendees) : null,
       priority: payload.priority || "normal",
-      status: payload.status || "pending",
-      accept_pending_conflicts: payload.accept_pending_conflicts || false,
     };
 
     return api
