@@ -6,6 +6,7 @@ import {
   formatResourcePrice,
   parseResourceInclusions,
 } from "../utils/resourcePricing";
+import { isSpecialEvent } from "../utils/specialEvents";
 import {
   X,
   Calendar as CalendarIcon,
@@ -232,6 +233,7 @@ export default function FacilityBookingModal({
   bookings.forEach((b) => {
     const isApproved = isApprovedStatus(b.status);
     const isPending = isPendingStatus(b.status);
+    const isSpecial = isSpecialEvent(b);
     if (!isApproved && !isPending) return;
 
     const sameResource = isMatch(b, resourceId);
@@ -249,7 +251,8 @@ export default function FacilityBookingModal({
     for (let i = 0; cur <= last && i < 366; i++) {
       const key = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`;
       dayStatus[key] = dayStatus[key] || {};
-      if (isApproved) dayStatus[key].approved = true;
+      if (isSpecial) dayStatus[key].specialEvent = true;
+      if (isApproved && !isSpecial) dayStatus[key].approved = true;
       if (isPending) dayStatus[key].pending = true;
       cur.setDate(cur.getDate() + 1);
     }
@@ -605,6 +608,12 @@ export default function FacilityBookingModal({
           {day}
           {st && (
             <span className="absolute bottom-[1px] left-1/2 flex -translate-x-1/2 items-center gap-0.5">
+              {st.specialEvent && (
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-purple-600 ring-1 ring-white"
+                  title="Special event"
+                />
+              )}
               {st.approved && (
                 <span className="h-1 w-1 rounded-full bg-blue-500 ring-1 ring-white" />
               )}
@@ -655,6 +664,10 @@ export default function FacilityBookingModal({
           </span>
           <span className="flex items-center gap-1.5">
             <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> Pending
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-purple-600" />{" "}
+            Special event
           </span>
         </div>
       </div>
