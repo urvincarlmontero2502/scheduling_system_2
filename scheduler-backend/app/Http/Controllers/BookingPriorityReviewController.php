@@ -38,7 +38,7 @@ class BookingPriorityReviewController extends Controller
                 'priority_decision' => $booking->priority_decision,
                 'can_verify' => in_array($booking->priority_document_status, ['pending', 'optional_uploaded'], true)
                     && (
-                        $booking->priorityCategory?->slug !== 'emergency-response' ||
+                        ! $booking->priorityCategory?->isEmergencyResponse() ||
                         ! $booking->priority_document_due_at ||
                         $booking->priority_document_due_at->isFuture()
                     ),
@@ -137,7 +137,7 @@ class BookingPriorityReviewController extends Controller
                 ];
             }
 
-            $deadlinePassed = $lockedBooking->priorityCategory->slug === 'emergency-response'
+            $deadlinePassed = $lockedBooking->priorityCategory->isEmergencyResponse()
                 && $lockedBooking->priority_document_due_at
                 && $lockedBooking->priority_document_due_at->isPast();
             if ($deadlinePassed) {

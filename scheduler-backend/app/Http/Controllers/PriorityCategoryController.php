@@ -12,15 +12,12 @@ class PriorityCategoryController extends Controller
     public function index(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'resource_type' => ['sometimes', 'required', 'in:facility,vehicle'],
+            'resource_type' => ['required', 'in:facility,vehicle'],
         ]);
 
         $query = PriorityCategory::query()
-            ->where('is_active', true);
-
-        if (isset($validated['resource_type'])) {
-            $query->whereIn('applies_to', ['all', $validated['resource_type']]);
-        }
+            ->where('is_active', true)
+            ->where('applies_to', $validated['resource_type']);
 
         return response()->json(
             $query

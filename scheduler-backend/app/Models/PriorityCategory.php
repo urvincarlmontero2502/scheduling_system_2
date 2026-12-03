@@ -6,6 +6,11 @@ use Illuminate\Database\Eloquent\Model;
 
 class PriorityCategory extends Model
 {
+    public const EMERGENCY_RESPONSE_SLUGS = [
+        'emergency-response',
+        'emergency-response-transport',
+    ];
+
     protected $fillable = [
         'safety_score',
         'mandated_score',
@@ -35,6 +40,11 @@ class PriorityCategory extends Model
             + $this->mandated_score
             + $this->time_sensitivity_score
             + $this->people_affected_score;
+    }
+
+    public function isEmergencyResponse(): bool
+    {
+        return in_array($this->slug, self::EMERGENCY_RESPONSE_SLUGS, true);
     }
 
     public function bookings()

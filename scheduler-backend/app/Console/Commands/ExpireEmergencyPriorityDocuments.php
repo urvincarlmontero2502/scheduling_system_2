@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\BookingRequest;
 use App\Models\Notification;
+use App\Models\PriorityCategory;
 use App\Services\BookingPriorityService;
 use Carbon\Carbon;
 use Illuminate\Console\Attributes\Description;
@@ -20,7 +21,10 @@ class ExpireEmergencyPriorityDocuments extends Command
             ->where('priority_document_status', 'pending')
             ->whereNotNull('priority_document_due_at')
             ->where('priority_document_due_at', '<=', now('Asia/Manila'))
-            ->whereHas('priorityCategory', fn ($query) => $query->where('slug', 'emergency-response'))
+            ->whereHas('priorityCategory', fn ($query) => $query->whereIn(
+                'slug',
+                PriorityCategory::EMERGENCY_RESPONSE_SLUGS
+            ))
             ->orderBy('booking_id')
             ->chunkById(100, function ($bookings) use ($priorityService): void {
                 foreach ($bookings as $booking) {
