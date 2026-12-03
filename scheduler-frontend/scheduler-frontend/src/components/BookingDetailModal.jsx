@@ -145,7 +145,8 @@ export default function BookingDetailModal({
     booking.where_do_you_live || booking.address || booking.location || booking.user_address || "N/A";
   const destination = booking.destination || booking.travel_destination || "";
   const attendees = booking.attendees;
-  const priority = booking.priority || "normal";
+  const priorityCategory = booking.priority_category || null;
+  const priorityScore = Number(booking.priority_score ?? 1);
   const vehicleDetails = resourceType === "Vehicle"
     ? (Array.isArray(booking.vehicles) && booking.vehicles.length
         ? booking.vehicles
@@ -521,7 +522,12 @@ export default function BookingDetailModal({
                 <div>
                   <p className="text-xs text-slate-500">Priority</p>
                   <p className="mt-0.5 text-sm font-medium text-slate-800">
-                    {priority === "high" ? "High Priority" : "Normal"}
+                    {priorityScore > 1
+                      ? `Score ${priorityScore}${priorityCategory?.tier ? ` · Tier ${priorityCategory.tier}` : ""}`
+                      : `Regular priority · Score ${priorityScore}`}
+                  </p>
+                  <p className="mt-1 text-xs capitalize text-slate-500">
+                    Document: {(booking.priority_document_status || "not_required").replaceAll("_", " ")}
                   </p>
                 </div>
               </div>
@@ -541,8 +547,32 @@ export default function BookingDetailModal({
             </h3>
             <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4">
               <p className="whitespace-pre-wrap text-sm text-slate-700">{purposeValue}</p>
+              {booking.activity_title && (
+                <p className="mt-2 text-sm text-slate-600">
+                  Activity title: <span className="font-medium">{booking.activity_title}</span>
+                </p>
+              )}
             </div>
           </section>
+
+          {Array.isArray(booking.priority_alternatives) &&
+            booking.priority_alternatives.length > 0 && (
+              <section>
+                <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Suggested alternative schedules
+                </h3>
+                <div className="space-y-2 rounded-xl border border-amber-100 bg-amber-50/60 p-4">
+                  {booking.priority_alternatives.map((alternative, index) => (
+                    <p key={`${alternative.start_date}-${index}`} className="text-sm text-slate-700">
+                      {alternative.start_date} to {alternative.end_date}
+                      {alternative.start_time && alternative.end_time
+                        ? ` · ${alternative.start_time}–${alternative.end_time}`
+                        : ""}
+                    </p>
+                  ))}
+                </div>
+              </section>
+            )}
 
           {status === "rejected" && remarks && (
             <section className="border-t border-slate-100 pt-4">

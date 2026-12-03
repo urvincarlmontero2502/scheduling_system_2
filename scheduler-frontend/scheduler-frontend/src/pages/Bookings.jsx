@@ -854,7 +854,6 @@ function BookingRequests() {
                     ? ""
                     : b.destination || b.travel_destination || "";
                   const attendees = b.attendees;
-                  const priority = b.priority || "normal";
                   const hourlyEstimate =
                     !isCrossBarangay &&
                     String(b.resource_type || "").toLowerCase() === "vehicle"
@@ -1064,7 +1063,9 @@ function BookingRequests() {
                 ? ""
                 : b.destination || b.travel_destination || "";
               const attendees = isCrossBarangay ? null : b.attendees;
-              const priority = b.priority || "normal";
+              const priorityScore = Number(b.priority_score ?? 1);
+              const priorityCategoryName =
+                b.priority_category?.name || b.purpose_category || "";
               const hourlyEstimate =
                 !isCrossBarangay &&
                 String(b.resource_type || "").toLowerCase() === "vehicle"
@@ -1202,13 +1203,10 @@ function BookingRequests() {
                       </div>
                       {!isCrossBarangay && (
                         <span
-                          className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${
-                            priority === "high"
-                              ? "bg-rose-50 text-rose-700"
-                              : "bg-slate-100 text-slate-600"
-                          }`}
+                          title={priorityCategoryName || "Regular priority"}
+                          className="shrink-0 rounded-full bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-700"
                         >
-                          {priority === "high" ? "High priority" : "Normal"}
+                          {priorityCategoryName || "Regular"} · {priorityScore}
                         </span>
                       )}
                     </div>

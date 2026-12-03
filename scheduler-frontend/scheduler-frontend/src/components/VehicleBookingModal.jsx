@@ -29,6 +29,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
+import PriorityCategoryPicker from "./PriorityCategoryPicker";
 
 // Helper: robustly extract date parts from various formats
 const parseDate = (dateStr) => {
@@ -78,16 +79,19 @@ export default function VehicleBookingModal({
     start_time: "08:00",
     end_time: "17:00",
     destination: "",
-    purpose: "",
+    priority_category_id: "",
+    activity_title: "",
     first_name: "",
     middle_name: "",
     last_name: "",
     cell_number: "",
     email: "",
     address: "",
-    priority: "normal",
     start_time_changed: false,
   });
+  const [priorityCategories, setPriorityCategories] = useState([]);
+  const [priorityCategoriesError, setPriorityCategoriesError] = useState("");
+  const [priorityDocument, setPriorityDocument] = useState(null);
   const [currentMonthDate, setCurrentMonthDate] = useState(new Date());
   const [submitting, setSubmitting] = useState(false);
   const [bookings, setBookings] = useState([]);
@@ -101,6 +105,35 @@ export default function VehicleBookingModal({
   const [showVehiclePicker, setShowVehiclePicker] = useState(false);
   const [vehicleToAdd, setVehicleToAdd] = useState("");
   const minimumBookingDate = getTodayDateInManila();
+  const selectedPriorityCategory = priorityCategories.find(
+    (category) =>
+      String(category.id) === String(formData.priority_category_id),
+  );
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    let active = true;
+    api
+      .fetchPriorityCategories()
+      .then((response) => {
+        if (active) {
+          setPriorityCategories(
+            Array.isArray(response.data) ? response.data : [],
+          );
+          setPriorityCategoriesError("");
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setPriorityCategoriesError(
+            "Could not load purpose categories. Close and reopen the form to try again.",
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   const resourceImages = selectedVehicle?.images?.length
     ? selectedVehicle.images
@@ -365,6 +398,11 @@ export default function VehicleBookingModal({
     setFormData((prev) => ({ ...prev, [field]: value }));
   };
 
+  const selectPriorityCategory = (category) => {
+    update("priority_category_id", category.id);
+    setPriorityDocument(null);
+  };
+
   const submitRecommendation = (recommendation) => {
     const resource = recommendation.resource || recommendation;
     const resourceId = resource.resource_id || resource.id;
@@ -610,7 +648,8 @@ export default function VehicleBookingModal({
     formData.end_date &&
     formData.end_date >= minimumBookingDate &&
     rentalEstimate &&
-    formData.purpose.trim() &&
+    selectedPriorityCategory &&
+    (!selectedPriorityCategory.requires_document || priorityDocument) &&
     (formData.first_name.trim() || formData.last_name.trim()) &&
     formData.cell_number.length === 11 &&
     formData.email &&
@@ -644,13 +683,32 @@ export default function VehicleBookingModal({
     setSubmitAlternatives([]);
     setSubmitRecommendations([]);
 
-    const payload = {
-      item_id: selectedVehicle.resource_id || selectedVehicle.id,
-      resource_ids: selectedVehicleIds,
-      type: "vehicle",
-      ...formData,
+    const payload = new FormData();
+    const fields = {
+      resource_id: selectedVehicle.resource_id || selectedVehicle.id,
+      priority_category_id: formData.priority_category_id,
+      activity_title: formData.activity_title.trim(),
+      start_date: formData.start_date,
+      end_date: formData.end_date,
+      start_time: formData.start_time,
+      end_time: formData.end_time,
+      destination: formData.destination,
       full_name: `${formData.first_name}${formData.middle_name ? " " + formData.middle_name : ""} ${formData.last_name}`.trim(),
+      cell_number: formData.cell_number,
+      email: formData.email,
+      address: formData.address,
     };
+    Object.entries(fields).forEach(([key, value]) => {
+      if (value !== "" && value !== null && value !== undefined) {
+        payload.append(key, String(value));
+      }
+    });
+    selectedVehicleIds.forEach((id, index) => {
+      payload.append(`resource_ids[${index}]`, String(id));
+    });
+    if (priorityDocument) {
+      payload.append("priority_document", priorityDocument);
+    }
 
     Promise.resolve(onSubmit(payload))
       .then(() => {
@@ -903,7 +961,7 @@ export default function VehicleBookingModal({
                   </p>
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-3 rounded-lg border border-line bg-white p-3">
                 <div>
                   <label className="mb-1 flex items-center gap-1.5 text-[12px] font-medium text-ink">
                     <MapPin size={13} className="text-brand" /> Destination
@@ -919,30 +977,69 @@ export default function VehicleBookingModal({
                 </div>
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-ink">
-                    Purpose
+                    Purpose Category
+                  </label>
+                  <PriorityCategoryPicker
+                    categories={priorityCategories}
+                    value={formData.priority_category_id}
+                    onChange={selectPriorityCategory}
+                  />
+                  {priorityCategoriesError && (
+                    <p role="alert" className="mt-1 text-[11px] text-rose-700">
+                      {priorityCategoriesError}
+                    </p>
+                  )}
+                  {selectedPriorityCategory && (
+                    <p className="mt-1 text-[10.5px] leading-relaxed text-steel">
+                      {selectedPriorityCategory.description}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-ink">
+                    Activity title <span className="font-normal text-steel">(optional)</span>
                   </label>
                   <input
                     type="text"
-                    required
-                    placeholder="e.g., Client meeting"
-                    value={formData.purpose}
-                    onChange={(e) => update("purpose", e.target.value)}
+                    maxLength={255}
+                    placeholder="Short title shown with the booking"
+                    value={formData.activity_title}
+                    onChange={(event) => update("activity_title", event.target.value)}
                     className="w-full rounded-md border border-line px-3 py-1.5 text-[12.5px] outline-none focus:border-brand"
                   />
+                  <p className="mt-1 text-[10px] text-steel">
+                    Display only; it does not affect priority.
+                  </p>
                 </div>
-                <div>
-                  <label className="mb-1 flex items-center gap-1.5 text-[12px] font-medium text-ink">
-                    Priority
-                  </label>
-                  <select
-                    value={formData.priority}
-                    onChange={(e) => update("priority", e.target.value)}
-                    className="w-full rounded-md border border-line px-3 py-1.5 text-[12.5px] outline-none focus:border-brand"
-                  >
-                    <option value="normal">Normal</option>
-                    <option value="high">High Priority</option>
-                  </select>
-                </div>
+                {selectedPriorityCategory?.allows_document && (
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-ink">
+                      Supporting document
+                      {selectedPriorityCategory.requires_document ? (
+                        <span className="text-rose-600"> *</span>
+                      ) : (
+                        <span className="font-normal text-steel"> (optional)</span>
+                      )}
+                    </label>
+                    <input
+                      key={selectedPriorityCategory.id}
+                      type="file"
+                      required={selectedPriorityCategory.requires_document}
+                      accept=".pdf,.jpg,.jpeg,.png"
+                      onChange={(event) =>
+                        setPriorityDocument(event.target.files?.[0] || null)
+                      }
+                      className="w-full text-[11px] text-steel file:mr-2 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:font-medium file:text-brand"
+                    />
+                    <p className="mt-1 text-[10px] text-steel">
+                      PDF, JPG, or PNG, up to 10 MB.
+                      {selectedPriorityCategory.requires_document &&
+                        " Priority stays regular until an administrator verifies it."}
+                      {selectedPriorityCategory.slug === "emergency-response" &&
+                        " Emergency response verification is due within 24 hours."}
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
             {/* RIGHT: calendar + form */}

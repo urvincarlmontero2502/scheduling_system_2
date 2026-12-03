@@ -11,9 +11,11 @@ use App\Models\User;
 use App\Services\BookingStatementOfAccount;
 use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -30,7 +32,10 @@ class BookingConflictDetectionTest extends TestCase
         Carbon::setTestNow(Carbon::parse('2026-11-01 12:00:00', 'Asia/Manila'));
 
         Schema::dropIfExists('booking_vehicles');
+        Schema::dropIfExists('user_priority_review_flags');
+        Schema::dropIfExists('booking_priority_audits');
         Schema::dropIfExists('booking_request');
+        Schema::dropIfExists('priority_categories');
         Schema::dropIfExists('resource_blocked_periods');
         Schema::dropIfExists('approval');
         Schema::dropIfExists('notifications');
@@ -47,6 +52,75 @@ class BookingConflictDetectionTest extends TestCase
             $table->string('barangay')->nullable();
             $table->timestamp('deleted_at')->nullable();
         });
+        Schema::create('priority_categories', function (Blueprint $table) {
+            $table->id();
+            $table->string('slug')->unique();
+            $table->string('name')->unique();
+            $table->text('description');
+            $table->unsignedTinyInteger('tier');
+            $table->unsignedTinyInteger('safety_score')->default(0);
+            $table->unsignedTinyInteger('mandated_score')->default(0);
+            $table->unsignedTinyInteger('time_sensitivity_score')->default(0);
+            $table->unsignedTinyInteger('people_affected_score')->default(0);
+            $table->boolean('allows_document')->default(false);
+            $table->boolean('requires_document')->default(false);
+            $table->boolean('is_active')->default(true);
+            $table->unsignedSmallInteger('sort_order')->default(0);
+            $table->timestamps();
+        });
+        DB::table('priority_categories')->insert([
+            [
+                'id' => 1,
+                'slug' => 'personal-other',
+                'name' => 'Personal/other',
+                'description' => 'Personal or other purpose.',
+                'tier' => 4,
+                'safety_score' => 0,
+                'mandated_score' => 0,
+                'time_sensitivity_score' => 1,
+                'people_affected_score' => 0,
+                'allows_document' => false,
+                'requires_document' => false,
+                'is_active' => true,
+                'sort_order' => 1,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 2,
+                'slug' => 'emergency-response',
+                'name' => 'Emergency response',
+                'description' => 'Immediate emergency response.',
+                'tier' => 1,
+                'safety_score' => 5,
+                'mandated_score' => 5,
+                'time_sensitivity_score' => 5,
+                'people_affected_score' => 4,
+                'allows_document' => true,
+                'requires_document' => true,
+                'is_active' => true,
+                'sort_order' => 2,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 3,
+                'slug' => 'health-welfare-program',
+                'name' => 'Health and welfare program',
+                'description' => 'Health and welfare program.',
+                'tier' => 2,
+                'safety_score' => 4,
+                'mandated_score' => 2,
+                'time_sensitivity_score' => 2,
+                'people_affected_score' => 4,
+                'allows_document' => true,
+                'requires_document' => true,
+                'is_active' => true,
+                'sort_order' => 3,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+        ]);
         Schema::create('resources', function (Blueprint $table) {
             $table->id('resource_id');
             $table->string('name');
@@ -93,7 +167,38 @@ class BookingConflictDetectionTest extends TestCase
             $table->unsignedInteger('attendees')->nullable();
             $table->string('priority')->nullable();
             $table->boolean('is_special_event')->default(false);
+            $table->unsignedBigInteger('priority_category_id')->nullable();
+            $table->string('activity_title')->nullable();
+            $table->unsignedTinyInteger('priority_score')->default(1);
+            $table->string('priority_document_path')->nullable();
+            $table->string('priority_document_status', 24)->default('not_required');
+            $table->timestamp('priority_document_due_at')->nullable();
+            $table->timestamp('priority_document_verified_at')->nullable();
+            $table->unsignedBigInteger('priority_document_verified_by')->nullable();
+            $table->string('priority_decision', 48)->default('regular_priority');
             $table->timestamp('deleted_at')->nullable();
+        });
+        Schema::create('booking_priority_audits', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('booking_id')->nullable();
+            $table->unsignedBigInteger('user_id');
+            $table->unsignedBigInteger('priority_category_id');
+            $table->unsignedBigInteger('actor_user_id')->nullable();
+            $table->string('document_status', 24);
+            $table->string('decision', 48);
+            $table->json('details')->nullable();
+            $table->timestamp('created_at')->nullable();
+        });
+        Schema::create('user_priority_review_flags', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('user_id');
+            $table->unsignedSmallInteger('failure_count');
+            $table->timestamp('window_started_at');
+            $table->timestamp('flagged_at')->nullable();
+            $table->unsignedBigInteger('cleared_by')->nullable();
+            $table->timestamp('cleared_at')->nullable();
+            $table->text('clear_reason')->nullable();
+            $table->timestamps();
         });
         Schema::create('booking_vehicles', function (Blueprint $table) {
             $table->unsignedBigInteger('booking_id');
@@ -428,28 +533,33 @@ class BookingConflictDetectionTest extends TestCase
             [
                 'full_name' => $this->user->full_name,
                 'purpose' => 'Deliver materials',
+                'activity_title' => 'Material delivery',
                 'destination' => 'Barangay Hall',
                 'cell_number' => '09123456789',
                 'email' => 'contact@example.test',
                 'address' => '123 Main Street',
                 'attendees' => 25,
                 'priority' => 'high',
+                'priority_score' => 99,
             ],
         );
 
         $this->postJson('/api/bookings', $payload)
             ->assertCreated()
             ->assertJsonPath('full_name', $this->user->full_name)
-            ->assertJsonPath('purpose', 'Deliver materials')
+            ->assertJsonPath('purpose', 'Personal/other')
+            ->assertJsonPath('activity_title', 'Material delivery')
             ->assertJsonPath('destination', 'Barangay Hall')
             ->assertJsonPath('attendees', 25)
-            ->assertJsonPath('priority', 'high');
+            ->assertJsonPath('priority', 'normal')
+            ->assertJsonPath('priority_score', 1);
 
         $this->assertDatabaseHas('booking_request', [
             'destination' => 'Barangay Hall',
-            'purpose' => 'Deliver materials',
+            'purpose' => 'Personal/other',
             'attendees' => 25,
-            'priority' => 'high',
+            'priority' => 'normal',
+            'activity_title' => 'Material delivery',
         ]);
 
         $this->getJson('/api/bookings')
@@ -462,7 +572,223 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonPath('0.submitted_by.email', $this->user->email)
             ->assertJsonPath('0.address', '123 Main Street')
             ->assertJsonPath('0.attendees', 25)
-            ->assertJsonPath('0.priority', 'high');
+            ->assertJsonPath('0.priority', 'normal')
+            ->assertJsonPath('0.priority_category.name', 'Personal/other')
+            ->assertJsonPath('0.priority_score', 1);
+    }
+
+    public function test_required_priority_document_is_audited_when_missing(): void
+    {
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['priority_category_id'] = 2;
+
+        $this->postJson('/api/bookings', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['priority_document']);
+
+        $this->assertDatabaseHas('booking_priority_audits', [
+            'booking_id' => null,
+            'user_id' => $this->user->user_id,
+            'priority_category_id' => 2,
+            'document_status' => 'not_uploaded',
+            'decision' => 'missing_document',
+        ]);
+        $this->assertDatabaseCount('booking_request', 0);
+    }
+
+    public function test_three_missing_high_tier_documents_create_an_admin_review_flag(): void
+    {
+        $this->createAdmin();
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['priority_category_id'] = 2;
+
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $this->postJson('/api/bookings', $payload)
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors(['priority_document']);
+        }
+
+        $this->assertDatabaseHas('user_priority_review_flags', [
+            'user_id' => $this->user->user_id,
+            'failure_count' => 3,
+            'cleared_at' => null,
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => User::query()->where('role', 'admin')->value('user_id'),
+            'type' => 'PRIORITY_REVIEW_FLAG',
+        ]);
+    }
+
+    public function test_required_document_keeps_regular_score_until_admin_verifies_it(): void
+    {
+        Storage::fake('priority_documents');
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['priority_category_id'] = 2;
+        $payload['priority_document'] = UploadedFile::fake()->create(
+            'emergency.pdf',
+            20,
+            'application/pdf'
+        );
+
+        $response = $this->post('/api/bookings', $payload)
+            ->assertCreated()
+            ->assertJsonPath('status', 'confirmed')
+            ->assertJsonPath('priority_document_status', 'pending')
+            ->assertJsonPath('priority_score', 1);
+        $bookingId = $response->json('booking_id');
+        $documentPath = DB::table('booking_request')
+            ->where('booking_id', $bookingId)
+            ->value('priority_document_path');
+        Storage::disk('priority_documents')->assertExists($documentPath);
+
+        Sanctum::actingAs($this->createAdmin());
+        $this->postJson("/api/admin/bookings/{$bookingId}/priority-document/review", [
+            'decision' => 'verified',
+        ])
+            ->assertOk()
+            ->assertJsonPath('document_status', 'verified')
+            ->assertJsonPath('priority_score', 19)
+            ->assertJsonPath('status', 'confirmed');
+    }
+
+    public function test_emergency_response_cannot_displace_a_confirmed_booking_before_verification(): void
+    {
+        Storage::fake('priority_documents');
+        $existingBooking = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '11:00'
+        );
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['priority_category_id'] = 2;
+        $payload['priority_document'] = UploadedFile::fake()->create(
+            'emergency.pdf',
+            20,
+            'application/pdf'
+        );
+        $response = $this->post('/api/bookings', $payload)
+            ->assertStatus(202)
+            ->assertJsonPath('booking.status', 'pending')
+            ->assertJsonPath('priority_score', 1);
+        $bookingId = $response->json('booking.booking_id');
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $existingBooking->booking_id,
+            'status' => 'confirmed',
+        ]);
+
+        Sanctum::actingAs($this->createAdmin());
+        $this->postJson("/api/admin/bookings/{$bookingId}/priority-document/review", [
+            'decision' => 'verified',
+        ])
+            ->assertOk()
+            ->assertJsonPath('status', 'confirmed')
+            ->assertJsonPath('priority_score', 19)
+            ->assertJsonPath('resolution.confirmed', true)
+            ->assertJsonPath('resolution.displaced_ids.0', $existingBooking->booking_id);
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $existingBooking->booking_id,
+            'status' => 'pending',
+        ]);
+        $this->assertDatabaseHas('booking_priority_audits', [
+            'booking_id' => $existingBooking->booking_id,
+            'decision' => 'displaced_to_pending',
+        ]);
+    }
+
+    public function test_emergency_document_expiry_keeps_booking_confirmed_at_regular_priority(): void
+    {
+        Storage::fake('priority_documents');
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['priority_category_id'] = 2;
+        $payload['priority_document'] = UploadedFile::fake()->create(
+            'emergency.pdf',
+            20,
+            'application/pdf'
+        );
+        $response = $this->post('/api/bookings', $payload)
+            ->assertCreated()
+            ->assertJsonPath('status', 'confirmed')
+            ->assertJsonPath('priority_score', 1);
+        $bookingId = $response->json('booking_id');
+
+        Carbon::setTestNow(Carbon::parse('2026-11-02 13:00:00', 'Asia/Manila'));
+        $this->artisan('bookings:expire-emergency-priority-documents')
+            ->assertSuccessful();
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $bookingId,
+            'status' => 'confirmed',
+            'priority_document_status' => 'overdue',
+            'priority_score' => 1,
+        ]);
+        $this->assertDatabaseHas('booking_priority_audits', [
+            'booking_id' => $bookingId,
+            'decision' => 'emergency_document_expired',
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'booking_id' => $bookingId,
+            'type' => 'PRIORITY_DOCUMENT_OVERDUE',
+        ]);
+    }
+
+    public function test_tier_two_booking_can_auto_confirm_within_24_hours_when_there_is_no_conflict(): void
+    {
+        Storage::fake('priority_documents');
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['priority_category_id'] = 3;
+        $payload['priority_document'] = UploadedFile::fake()->create(
+            'health-program.pdf',
+            20,
+            'application/pdf'
+        );
+
+        $this->post('/api/bookings', $payload)
+            ->assertCreated()
+            ->assertJsonPath('status', 'confirmed')
+            ->assertJsonPath('priority_document_status', 'pending')
+            ->assertJsonPath('priority_score', 1);
+    }
+
+    public function test_tier_two_document_verification_does_not_displace_a_booking_starting_within_24_hours(): void
+    {
+        Storage::fake('priority_documents');
+        $existingBooking = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '11:00'
+        );
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['priority_category_id'] = 3;
+        $payload['priority_document'] = UploadedFile::fake()->create(
+            'health-program.pdf',
+            20,
+            'application/pdf'
+        );
+        $response = $this->post('/api/bookings', $payload)
+            ->assertStatus(202)
+            ->assertJsonPath('booking.status', 'pending')
+            ->assertJsonPath('priority_score', 1);
+        $bookingId = $response->json('booking.booking_id');
+
+        Sanctum::actingAs($this->createAdmin());
+        $this->postJson("/api/admin/bookings/{$bookingId}/priority-document/review", [
+            'decision' => 'verified',
+        ])
+            ->assertOk()
+            ->assertJsonPath('status', 'pending')
+            ->assertJsonPath('priority_score', 12)
+            ->assertJsonPath('resolution.confirmed', false);
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $existingBooking->booking_id,
+            'status' => 'confirmed',
+        ]);
     }
 
     public function test_vehicle_booking_details_include_the_hourly_rate_at_submission_time(): void
@@ -1161,6 +1487,7 @@ class BookingConflictDetectionTest extends TestCase
             'start_time' => $startTime,
             'end_time' => $endTime,
             'purpose' => 'Test reservation',
+            'priority_category_id' => 1,
         ];
     }
 }
