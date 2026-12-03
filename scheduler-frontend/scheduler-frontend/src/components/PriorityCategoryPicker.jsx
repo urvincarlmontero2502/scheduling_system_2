@@ -4,6 +4,9 @@ export default function PriorityCategoryPicker({
   categories,
   value,
   onChange,
+  loading = false,
+  error = "",
+  onRetry,
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef(null);
@@ -86,11 +89,33 @@ export default function PriorityCategoryPicker({
               ))}
             </section>
           ))}
-          {categories.length === 0 && (
-            <p className="px-2 py-3 text-[11px] text-steel">
-              Purpose categories are unavailable. Please try again.
+          {loading && categories.length === 0 ? (
+            <p className="px-2 py-3 text-[11px] text-steel" role="status">
+              Loading purpose categories…
             </p>
-          )}
+          ) : error ? (
+            <div className="px-2 py-3 text-[11px] text-rose-700" role="alert">
+              <p>{error}</p>
+              <button
+                type="button"
+                onClick={onRetry}
+                className="mt-2 font-semibold underline"
+              >
+                Try again
+              </button>
+            </div>
+          ) : categories.length === 0 ? (
+            <div className="px-2 py-3 text-[11px] text-steel">
+              <p>No purpose categories are configured for this resource type.</p>
+              <button
+                type="button"
+                onClick={onRetry}
+                className="mt-2 font-semibold underline"
+              >
+                Refresh categories
+              </button>
+            </div>
+          ) : null}
         </div>
       )}
     </div>
