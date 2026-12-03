@@ -94,7 +94,6 @@ export default function FacilityBookingModal({
   });
   const [priorityCategories, setPriorityCategories] = useState([]);
   const [priorityCategoriesError, setPriorityCategoriesError] = useState("");
-  const [priorityDocument, setPriorityDocument] = useState(null);
   const [currentMonthDate, setCurrentMonthDate] = useState(new Date());
   const [submitting, setSubmitting] = useState(false);
   const [bookings, setBookings] = useState([]);
@@ -669,7 +668,6 @@ export default function FacilityBookingModal({
     formData.end_date &&
     formData.end_date >= minimumBookingDate &&
     selectedPriorityCategory &&
-    (!selectedPriorityCategory.requires_document || priorityDocument) &&
     (formData.first_name.trim() || formData.last_name.trim()) &&
     formData.cell_number.length === 11 &&
     formData.email &&
@@ -716,10 +714,6 @@ export default function FacilityBookingModal({
         payload.append(key, String(value));
       }
     });
-    if (priorityDocument) {
-      payload.append("priority_document", priorityDocument);
-    }
-
     Promise.resolve(onSubmit(payload))
       .then(() => {
         onClose();
@@ -920,35 +914,6 @@ export default function FacilityBookingModal({
                     Display only; it does not affect priority.
                   </p>
                 </div>
-                {selectedPriorityCategory?.allows_document && (
-                  <div>
-                    <label className="mb-1 block text-[12px] font-medium text-ink">
-                      Supporting document
-                      {selectedPriorityCategory.requires_document ? (
-                        <span className="text-rose-600"> *</span>
-                      ) : (
-                        <span className="font-normal text-steel"> (optional)</span>
-                      )}
-                    </label>
-                    <input
-                      key={selectedPriorityCategory.id}
-                      type="file"
-                      required={selectedPriorityCategory.requires_document}
-                      accept=".pdf,.jpg,.jpeg,.png"
-                      onChange={(event) =>
-                        setPriorityDocument(event.target.files?.[0] || null)
-                      }
-                      className="w-full text-[11px] text-steel file:mr-2 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:font-medium file:text-brand"
-                    />
-                    <p className="mt-1 text-[10px] text-steel">
-                      PDF, JPG, or PNG, up to 10 MB.
-                      {selectedPriorityCategory.requires_document &&
-                        " Priority stays regular until an administrator verifies it."}
-                      {selectedPriorityCategory.slug === "emergency-response" &&
-                        " Emergency response verification is due within 24 hours."}
-                    </p>
-                  </div>
-                )}
               </div>
             </div>
             {/* RIGHT: calendar + form */}

@@ -17,35 +17,9 @@ class BookingPriorityService
 
     private const UNVERIFIED_FLAG_DAYS = 90;
 
-    public function scoreFor(
-        PriorityCategory $category,
-        string $documentStatus,
-        ?Carbon $documentDueAt = null,
-        ?Carbon $documentVerifiedAt = null,
-    ): int {
-        $regularWeight = $this->regularWeight();
-
-        if ($category->requires_document && $documentStatus !== 'verified') {
-            return $regularWeight;
-        }
-
-        if (
-            $category->slug === 'emergency-response' &&
-            $documentDueAt &&
-            $documentVerifiedAt &&
-            $documentVerifiedAt->greaterThan($documentDueAt)
-        ) {
-            return $regularWeight;
-        }
-
-        return $category->weight;
-    }
-
-    public function regularWeight(): int
+    public function scoreFor(PriorityCategory $category): int
     {
-        return (int) (PriorityCategory::query()
-            ->where('slug', 'personal-other')
-            ->first()?->weight ?? 1);
+        return $category->weight;
     }
 
     public function recordDecision(
@@ -69,22 +43,6 @@ class BookingPriorityService
             'details' => $details,
             'created_at' => now(),
         ]);
-    }
-
-    public function recordMissingDocumentSelection(User $user, PriorityCategory $category): void
-    {
-        BookingPriorityAudit::create([
-            'booking_id' => null,
-            'user_id' => $user->user_id,
-            'priority_category_id' => $category->id,
-            'actor_user_id' => $user->user_id,
-            'document_status' => 'not_uploaded',
-            'decision' => 'missing_document',
-            'details' => null,
-            'created_at' => now(),
-        ]);
-
-        $this->flagIfNeeded($user, $category);
     }
 
     public function recordRejectedDocument(BookingRequest $booking, User $admin, ?string $remarks): void
@@ -191,12 +149,7 @@ class BookingPriorityService
             ->chunkById(100, function ($bookings): void {
                 foreach ($bookings as $booking) {
                     $booking->update([
-                        'priority_score' => $this->scoreFor(
-                            $booking->priorityCategory,
-                            $booking->priority_document_status,
-                            $booking->priority_document_due_at,
-                            $booking->priority_document_verified_at,
-                        ),
+                        'priority_score' => $this->scoreFor($booking->priorityCategory),
                     ]);
                 }
             }, 'booking_id');
@@ -215,31 +168,29 @@ class BookingPriorityService
                     }
 
                     $booking->update([
-                        'priority_score' => $this->scoreFor(
-                            $booking->priorityCategory,
-                            $booking->priority_document_status,
-                            $booking->priority_document_due_at,
-                            $booking->priority_document_verified_at,
-                        ),
+                        'priority_score' => $this->scoreFor($booking->priorityCategory),
                     ]);
                 }
             }, 'booking_id');
     }
 
     /**
-     * Confirm a verified high-tier booking, displacing only lower-scored conflicts.
+     * Confirm a booking only when its category outranks every confirmed conflict.
      *
      * @return array{confirmed: bool, decision: string, message: string, alternatives: array, displaced_ids: array}
      */
-    public function resolveVerifiedBooking(BookingRequest $booking, User $admin): array
-    {
+    public function resolveHigherTierBooking(
+        BookingRequest $booking,
+        User $actor,
+        bool $sendConfirmationNotification = true,
+    ): array {
         $booking->loadMissing(['priorityCategory', 'user', 'resource', 'vehicles']);
         $category = $booking->priorityCategory;
-        if (! $category || $category->tier > 2) {
+        if (! $category) {
             return [
                 'confirmed' => false,
-                'decision' => 'verified_conflict_unresolved',
-                'message' => 'This category is not eligible to displace confirmed bookings.',
+                'decision' => 'higher_tier_conflict_unresolved',
+                'message' => 'The booking has no active purpose category for priority comparison.',
                 'alternatives' => $this->scheduleAlternativesFor($booking),
                 'displaced_ids' => [],
             ];
@@ -262,7 +213,7 @@ class BookingPriorityService
         if ($resourceIds === [] || $resources->count() !== count($resourceIds)) {
             return [
                 'confirmed' => false,
-                'decision' => 'verified_conflict_unresolved',
+                'decision' => 'higher_tier_conflict_unresolved',
                 'message' => 'The requested resource is no longer available.',
                 'alternatives' => $this->scheduleAlternativesFor($booking),
                 'displaced_ids' => [],
@@ -274,7 +225,7 @@ class BookingPriorityService
             if ($resource->status !== 'available') {
                 return [
                     'confirmed' => false,
-                    'decision' => 'verified_conflict_unresolved',
+                    'decision' => 'higher_tier_conflict_unresolved',
                     'message' => 'The resource is no longer available for booking.',
                     'alternatives' => $this->scheduleAlternativesFor($booking),
                     'displaced_ids' => [],
@@ -291,7 +242,7 @@ class BookingPriorityService
             if ($restriction) {
                 return [
                     'confirmed' => false,
-                    'decision' => 'verified_conflict_unresolved',
+                    'decision' => 'higher_tier_conflict_unresolved',
                     'message' => $restriction['message'],
                     'alternatives' => $this->scheduleAlternativesFor($booking),
                     'displaced_ids' => [],
@@ -323,39 +274,25 @@ class BookingPriorityService
             ) {
                 return [
                     'confirmed' => false,
-                    'decision' => 'verified_conflict_unresolved',
+                    'decision' => 'higher_tier_conflict_unresolved',
                     'message' => 'Only Tier 1 categories may displace a booking that starts within 24 hours.',
                     'alternatives' => $this->scheduleAlternativesFor($booking),
                     'displaced_ids' => [],
                 ];
             }
 
-            $newScore = $this->scoreFor(
-                $category,
-                $booking->priority_document_status,
-                $booking->priority_document_due_at,
-                $booking->priority_document_verified_at
-            );
-
             $conflicts->each(fn (BookingRequest $conflict) => $conflict->loadMissing('priorityCategory'));
-            $cannotDisplace = $conflicts->first(function (BookingRequest $conflict) use ($newScore): bool {
-                $existingScore = $conflict->priorityCategory
-                    ? $this->scoreFor(
-                        $conflict->priorityCategory,
-                        $conflict->priority_document_status,
-                        $conflict->priority_document_due_at,
-                        $conflict->priority_document_verified_at
-                    )
-                    : $this->regularWeight();
+            $cannotDisplace = $conflicts->first(function (BookingRequest $conflict) use ($category): bool {
+                $existingTier = $conflict->priorityCategory?->tier ?? 4;
 
-                return $newScore <= $existingScore;
+                return $category->tier >= $existingTier;
             });
 
             if ($cannotDisplace) {
                 return [
                     'confirmed' => false,
-                    'decision' => 'verified_conflict_unresolved',
-                    'message' => 'The conflicting booking has an equal or higher verified priority score.',
+                    'decision' => 'higher_tier_conflict_unresolved',
+                    'message' => 'A conflicting booking has an equal or higher purpose-category tier.',
                     'alternatives' => $this->scheduleAlternativesFor($booking),
                     'displaced_ids' => [],
                 ];
@@ -367,10 +304,10 @@ class BookingPriorityService
             $alternatives = $this->scheduleAlternativesFor($conflict);
             $conflict->update([
                 'status' => 'pending',
-                'priority_decision' => 'displaced_by_priority_booking',
+                'priority_decision' => 'displaced_by_higher_tier_booking',
             ]);
             $displacedIds[] = $conflict->booking_id;
-            $this->recordDecision($conflict, 'displaced_to_pending', $admin, [
+            $this->recordDecision($conflict, 'displaced_to_pending', $actor, [
                 'by_booking_id' => $booking->booking_id,
                 'schedule_alternatives' => $alternatives,
             ]);
@@ -379,7 +316,7 @@ class BookingPriorityService
                 'user_id' => $conflict->user_id,
                 'type' => 'BOOKING_DISPLACED_BY_PRIORITY',
                 'title' => 'Booking moved to pending',
-                'message' => 'A verified higher-priority booking needs this time slot. Your booking is now pending; review the suggested alternative dates in your booking details.',
+                'message' => 'A booking with a higher purpose-category tier needs this time slot. Your booking is now pending; review the suggested alternative dates in your booking details.',
                 'is_read' => false,
                 'created_at' => now(),
             ]);
@@ -388,20 +325,20 @@ class BookingPriorityService
         $booking->update([
             'status' => 'confirmed',
             'priority_decision' => $displacedIds === []
-                ? 'verified_and_confirmed'
-                : 'verified_priority_bump',
+                ? 'higher_tier_confirmed'
+                : 'higher_tier_priority_bump',
         ]);
-        $this->recordDecision($booking, $displacedIds === [] ? 'verified_and_confirmed' : 'priority_bump_confirmed', $admin, [
+        $this->recordDecision($booking, $displacedIds === [] ? 'higher_tier_confirmed' : 'higher_tier_priority_bump', $actor, [
             'displaced_booking_ids' => $displacedIds,
         ]);
 
-        if ($booking->user && $booking->wasChanged('status')) {
+        if ($sendConfirmationNotification && $booking->user && $booking->wasChanged('status')) {
             Notification::create([
                 'booking_id' => $booking->booking_id,
                 'user_id' => $booking->user_id,
                 'type' => 'BOOKING_CONFIRMED',
-                'title' => 'Booking confirmed after document verification',
-                'message' => 'Your supporting document was verified and your booking is confirmed.',
+                'title' => 'Booking confirmed by purpose-category priority',
+                'message' => 'Your booking was confirmed because its purpose category has a higher tier.',
                 'is_read' => false,
                 'created_at' => now(),
             ]);
@@ -411,8 +348,8 @@ class BookingPriorityService
             'confirmed' => true,
             'decision' => $booking->priority_decision,
             'message' => $displacedIds === []
-                ? 'Document verified and booking confirmed.'
-                : 'Document verified; lower-priority confirmed bookings were moved to pending.',
+                ? 'Booking confirmed by purpose-category tier.'
+                : 'Booking confirmed by purpose-category tier; lower-tier confirmed bookings were moved to pending.',
             'alternatives' => [],
             'displaced_ids' => $displacedIds,
         ];

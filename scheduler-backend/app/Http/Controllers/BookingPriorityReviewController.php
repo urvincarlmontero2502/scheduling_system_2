@@ -99,25 +99,18 @@ class BookingPriorityReviewController extends Controller
                 abort(409, 'This booking has no priority document to review.');
             }
 
-            if (
-                ! $lockedBooking->priorityCategory->allows_document ||
-                ! in_array($lockedBooking->priority_document_status, ['pending', 'optional_uploaded'], true)
-            ) {
+            if (! in_array($lockedBooking->priority_document_status, ['pending', 'optional_uploaded'], true)) {
                 abort(409, 'This priority document has already been reviewed or its review window expired.');
             }
+            $wasRequiredDocument = $lockedBooking->priority_document_status === 'pending';
 
             if ($validated['decision'] === 'rejected') {
                 $lockedBooking->update([
                     'priority_document_status' => 'rejected',
-                    'priority_score' => $priorityService->scoreFor(
-                        $lockedBooking->priorityCategory,
-                        'rejected',
-                        $lockedBooking->priority_document_due_at,
-                        null
-                    ),
+                    'priority_score' => $priorityService->scoreFor($lockedBooking->priorityCategory),
                     'priority_document_verified_at' => null,
                     'priority_document_verified_by' => null,
-                    'priority_decision' => 'regular_priority_document_rejected',
+                    'priority_decision' => 'category_priority_document_rejected',
                 ]);
                 $priorityService->recordRejectedDocument(
                     $lockedBooking,
@@ -132,14 +125,14 @@ class BookingPriorityReviewController extends Controller
                     'title' => 'Priority document was not verified',
                     'message' => $validated['remarks']
                         ? 'Your supporting document was not verified: '.$validated['remarks']
-                        : 'Your supporting document was not verified. The booking keeps regular priority.',
+                        : 'Your supporting document was not verified. The score remains based on the purpose category.',
                     'is_read' => false,
                     'created_at' => now(),
                 ]);
 
                 return [
                     'booking' => $lockedBooking,
-                    'message' => 'Document marked as rejected; the booking remains at regular priority.',
+                    'message' => 'Document marked as rejected; the score remains based on the purpose category.',
                     'resolution' => null,
                 ];
             }
@@ -150,8 +143,8 @@ class BookingPriorityReviewController extends Controller
             if ($deadlinePassed) {
                 $lockedBooking->update([
                     'priority_document_status' => 'overdue',
-                    'priority_score' => $priorityService->regularWeight(),
-                    'priority_decision' => 'regular_priority_document_expired',
+                    'priority_score' => $priorityService->scoreFor($lockedBooking->priorityCategory),
+                    'priority_decision' => 'category_priority_document_expired',
                 ]);
                 $priorityService->recordDecision(
                     $lockedBooking,
@@ -161,24 +154,19 @@ class BookingPriorityReviewController extends Controller
 
                 return [
                     'booking' => $lockedBooking,
-                    'message' => 'The 24-hour Emergency response verification window has expired. The booking remains at regular priority.',
+                    'message' => 'The 24-hour Emergency response document deadline has expired. The score remains based on the purpose category.',
                     'resolution' => null,
                 ];
             }
 
-            $verificationDecision = $lockedBooking->priorityCategory->requires_document
+            $verificationDecision = $wasRequiredDocument
                 ? 'document_verified'
                 : 'optional_document_verified';
             $lockedBooking->update([
                 'priority_document_status' => 'verified',
                 'priority_document_verified_at' => now(),
                 'priority_document_verified_by' => $admin->user_id,
-                'priority_score' => $priorityService->scoreFor(
-                    $lockedBooking->priorityCategory,
-                    'verified',
-                    $lockedBooking->priority_document_due_at,
-                    now()
-                ),
+                'priority_score' => $priorityService->scoreFor($lockedBooking->priorityCategory),
                 'priority_decision' => $verificationDecision,
             ]);
             $priorityService->recordDecision($lockedBooking, $verificationDecision, $admin, [
@@ -186,7 +174,7 @@ class BookingPriorityReviewController extends Controller
                 'priority_score' => $lockedBooking->priority_score,
             ]);
 
-            if (! $lockedBooking->priorityCategory->requires_document) {
+            if (! $wasRequiredDocument) {
                 return [
                     'booking' => $lockedBooking->refresh(),
                     'message' => 'Optional supporting document verified. The category priority score is unchanged.',
@@ -194,7 +182,7 @@ class BookingPriorityReviewController extends Controller
                 ];
             }
 
-            $resolution = $priorityService->resolveVerifiedBooking($lockedBooking, $admin);
+            $resolution = $priorityService->resolveHigherTierBooking($lockedBooking, $admin);
             if (! $resolution['confirmed']) {
                 $lockedBooking->update(['priority_decision' => $resolution['decision']]);
                 $priorityService->recordDecision(
