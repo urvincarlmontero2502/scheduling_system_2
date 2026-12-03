@@ -41,6 +41,7 @@ function statusStyle(status) {
   switch (String(status || "").toLowerCase()) {
     case "available":
     case "approved":
+    case "confirmed":
       return "border-emerald-200 bg-emerald-50 text-emerald-700";
     case "pending":
       return "border-amber-200 bg-amber-50 text-amber-700";

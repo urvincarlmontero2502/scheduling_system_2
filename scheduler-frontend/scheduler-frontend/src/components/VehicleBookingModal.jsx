@@ -71,8 +71,6 @@ export default function VehicleBookingModal({
   onSubmit,
   selectedVehicle,
   availableVehicles = [],
-  onSelectVehicle,
-  isDirectUse = false,
 }) {
   const [formData, setFormData] = useState({
     start_date: "",
@@ -97,8 +95,7 @@ export default function VehicleBookingModal({
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [submitError, setSubmitError] = useState(null);
   const [submitAlternatives, setSubmitAlternatives] = useState([]);
-  const [serverPendingConflicts, setServerPendingConflicts] = useState([]);
-  const [acceptPendingConflicts, setAcceptPendingConflicts] = useState(false);
+  const [submitRecommendations, setSubmitRecommendations] = useState([]);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
   const [selectedVehicles, setSelectedVehicles] = useState([]);
   const [showVehiclePicker, setShowVehiclePicker] = useState(false);
@@ -318,16 +315,8 @@ export default function VehicleBookingModal({
       booking: findVehicleConflict(vehicle, "approved"),
     }))
     .filter(({ booking }) => booking);
-  const pendingVehicleConflicts = vehiclesInRequest
-    .map((vehicle) => ({
-      vehicle,
-      booking: findVehicleConflict(vehicle, "pending"),
-    }))
-    .filter(({ booking }) => booking);
   const alternativeVehicles =
-    approvedVehicleConflicts.length > 0 ||
-    pendingVehicleConflicts.length > 0 ||
-    submitAlternatives.length > 0
+    approvedVehicleConflicts.length > 0 || submitAlternatives.length > 0
       ? findAvailableAlternativeResources({
           resources: availableVehicles,
           bookings,
@@ -358,20 +347,6 @@ export default function VehicleBookingModal({
           String(vehicle.resource_id || vehicle.id),
       ) === index,
   );
-  const pendingConflictDetails = [
-    ...pendingVehicleConflicts.map(({ vehicle, booking }) => ({
-      resource_id: vehicle.resource_id || vehicle.id,
-      name: vehicle.name,
-      start_date: booking.start_date,
-      end_date: booking.end_date,
-      start_time: booking.start_time,
-      end_time: booking.end_time,
-    })),
-    ...serverPendingConflicts,
-  ].filter((item, index, items) =>
-    items.findIndex((other) => String(other.resource_id) === String(item.resource_id)) === index,
-  );
-
   const availableVehiclesForSelection = availableVehicles.filter((vehicle) => {
     const vehicleId = vehicle.resource_id || vehicle.id;
     return (
@@ -384,10 +359,60 @@ export default function VehicleBookingModal({
   });
 
   const update = (field, value) => {
-    setAcceptPendingConflicts(false);
-    setServerPendingConflicts([]);
     setSubmitError(null);
+    setSubmitAlternatives([]);
+    setSubmitRecommendations([]);
     setFormData((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const submitRecommendation = (recommendation) => {
+    const resource = recommendation.resource || recommendation;
+    const resourceId = resource.resource_id || resource.id;
+    const replacement = availableVehicles.find(
+      (vehicle) =>
+        String(vehicle.resource_id || vehicle.id) === String(resourceId),
+    );
+    if (!replacement) return;
+
+    const replacesId = recommendation.replaces_resource_id;
+    const nextVehicles = replacesId
+      ? vehiclesInRequest.map((vehicle) =>
+          String(vehicle.resource_id || vehicle.id) === String(replacesId)
+            ? replacement
+            : vehicle,
+        )
+      : vehiclesInRequest;
+    if (nextVehicles.length === 0) return;
+
+    const parseSuggestion = (value) => {
+      const match = String(value || "").match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
+      return match ? { date: match[1], time: match[2] } : null;
+    };
+    const suggestedStart = parseSuggestion(recommendation.start_time);
+    const suggestedEnd = parseSuggestion(recommendation.end_time);
+    const payload = {
+      item_id: nextVehicles[0].resource_id || nextVehicles[0].id,
+      resource_ids: nextVehicles.map((vehicle) => vehicle.resource_id || vehicle.id),
+      type: "vehicle",
+      ...formData,
+      full_name: `${formData.first_name}${formData.middle_name ? " " + formData.middle_name : ""} ${formData.last_name}`.trim(),
+      start_date: recommendation.start_date || suggestedStart?.date || formData.start_date,
+      end_date: recommendation.end_date || suggestedEnd?.date || formData.end_date,
+      start_time: suggestedStart?.time || recommendation.start_time || formData.start_time,
+      end_time: suggestedEnd?.time || recommendation.end_time || formData.end_time,
+    };
+
+    setSubmitting(true);
+    setSubmitError(null);
+    Promise.resolve(onSubmit(payload))
+      .then(onClose)
+      .catch((err) => {
+        setSubmitError(err?.message || "The selected suggestion is no longer available.");
+        setSubmitAlternatives(err?.alternatives || []);
+        setSuggestedSlots(err?.suggestions || []);
+        setSubmitRecommendations(err?.recommendations || []);
+      })
+      .finally(() => setSubmitting(false));
   };
 
   // Apply a suggested slot to the form
@@ -398,9 +423,8 @@ export default function VehicleBookingModal({
     };
     const start = parseSuggestion(slot.start_time);
     const end = parseSuggestion(slot.end_time);
-    setAcceptPendingConflicts(false);
-    setServerPendingConflicts([]);
     setSubmitError(null);
+    setSubmitRecommendations([]);
     setFormData((prev) => ({
       ...prev,
       ...(start ? { start_date: start.date, start_time: start.time } : { start_time: slot.start_time }),
@@ -590,10 +614,7 @@ export default function VehicleBookingModal({
     (formData.first_name.trim() || formData.last_name.trim()) &&
     formData.cell_number.length === 11 &&
     formData.email &&
-    formData.address.trim() &&
-    approvedVehicleConflicts.length === 0 &&
-    (pendingConflictDetails.length === 0 ||
-      (!isDirectUse && acceptPendingConflicts));
+    formData.address.trim();
 
   const handleAddVehicle = (id) => {
     const vehicle = availableVehiclesForSelection.find(
@@ -604,31 +625,6 @@ export default function VehicleBookingModal({
     setSelectedVehicles((current) => [...current, vehicle]);
     setVehicleToAdd("");
     setShowVehiclePicker(false);
-  };
-
-  const selectAlternativeVehicle = (alternative) => {
-    const conflictingVehicle =
-      approvedVehicleConflicts[0]?.vehicle ||
-      pendingVehicleConflicts[0]?.vehicle ||
-      selectedVehicle;
-    const conflictingId = String(
-      conflictingVehicle.resource_id || conflictingVehicle.id,
-    );
-    setSelectedVehicles((current) =>
-      current.map((vehicle) =>
-        String(vehicle.resource_id || vehicle.id) === conflictingId
-          ? alternative
-          : vehicle,
-      ),
-    );
-    if (conflictingId === String(resourceId)) {
-      onSelectVehicle?.(alternative);
-    }
-    setAcceptPendingConflicts(false);
-    setServerPendingConflicts([]);
-    setSubmitError(null);
-    setSubmitAlternatives([]);
-    setSuggestedSlots([]);
   };
 
   const handleRemoveVehicle = (id) => {
@@ -646,6 +642,7 @@ export default function VehicleBookingModal({
     setSubmitting(true);
     setSubmitError(null);
     setSubmitAlternatives([]);
+    setSubmitRecommendations([]);
 
     const payload = {
       item_id: selectedVehicle.resource_id || selectedVehicle.id,
@@ -653,8 +650,6 @@ export default function VehicleBookingModal({
       type: "vehicle",
       ...formData,
       full_name: `${formData.first_name}${formData.middle_name ? " " + formData.middle_name : ""} ${formData.last_name}`.trim(),
-      status: isDirectUse ? "approved" : "pending",
-      accept_pending_conflicts: acceptPendingConflicts,
     };
 
     Promise.resolve(onSubmit(payload))
@@ -666,8 +661,7 @@ export default function VehicleBookingModal({
           setSubmitError(err.message);
           setSubmitAlternatives(err.alternatives || []);
           setSuggestedSlots(err.suggestions || []);
-          setServerPendingConflicts(err.pendingConflicts || []);
-          setAcceptPendingConflicts(false);
+          setSubmitRecommendations(err.recommendations || []);
         } else if (err?.type === "error") {
           setSubmitError(err.message);
           setSubmitAlternatives([]);
@@ -688,7 +682,7 @@ export default function VehicleBookingModal({
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 flex-shrink-0 bg-white z-10">
           <div>
             <h2 className="text-[15px] font-semibold text-ink">
-              {isDirectUse ? "Direct Allocation" : "Request Booking"}: {selectedVehicle.name}
+              Book Vehicle: {selectedVehicle.name}
             </h2>
             <p className="text-[11.5px] capitalize text-steel">Type: Vehicle</p>
           </div>
@@ -1127,48 +1121,37 @@ export default function VehicleBookingModal({
                 </div>
               </div>
             )}
-            {pendingConflictDetails.length > 0 && (
+            {submitRecommendations.length > 0 && (
               <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
-                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5">
-                  <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-amber-800">
-                    <Clock size={13} />
-                    A pending request overlaps one or more vehicles
+                <div className="rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2.5">
+                  <p className="text-[10.5px] font-semibold text-ink">
+                    Choose an available option to confirm this booking
                   </p>
-                  <ul className="mt-1 space-y-1 text-[10.5px] text-amber-900">
-                    {pendingConflictDetails.map((item) => (
-                      <li key={item.resource_id}>
-                        {item.name}: {item.start_date} to {item.end_date}
-                        {item.start_time && item.end_time
-                          ? ` (${formatSlotLabel(item.start_time, item.end_time)})`
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {submitRecommendations.map((recommendation, index) => (
+                      <button
+                        key={`${recommendation.resource?.resource_id}-${recommendation.start_date}-${recommendation.start_time}-${index}`}
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => submitRecommendation(recommendation)}
+                        className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-100 disabled:opacity-50"
+                      >
+                        {recommendation.resource?.name || "Selected vehicle"} · {recommendation.start_date}
+                        {recommendation.start_time
+                          ? `, ${formatSlotLabel(recommendation.start_time, recommendation.end_time)}`
                           : ""}
-                      </li>
+                      </button>
                     ))}
-                  </ul>
-                  <p className="mt-1 text-[10.5px] text-amber-900">
-                    Pending requests are not confirmed reservations. This request still requires approval.
+                  </div>
+                  <p className="mt-1 text-[10px] text-steel">
+                    Availability is checked again before the booking is saved.
                   </p>
-                  {isDirectUse ? (
-                    <p className="mt-1 text-[10.5px] font-medium text-rose-700">
-                      Direct allocation is blocked until the pending request is resolved.
-                    </p>
-                  ) : (
-                    <label className="mt-1.5 flex cursor-pointer items-start gap-2 text-[10.5px] font-medium text-amber-900">
-                      <input
-                        type="checkbox"
-                        checked={acceptPendingConflicts}
-                        onChange={(event) => setAcceptPendingConflicts(event.target.checked)}
-                        className="mt-0.5"
-                      />
-                      Continue with this overlapping request
-                    </label>
-                  )}
                 </div>
               </div>
             )}
             {suggestedVehicles.length > 0 &&
-              (approvedVehicleConflicts.length > 0 ||
-                pendingVehicleConflicts.length > 0 ||
-                submitError) && (
+              !submitRecommendations.length &&
+              (approvedVehicleConflicts.length > 0 || submitError) && (
                 <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
                   <div className="rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2.5">
                     <p className="text-[10.5px] font-semibold text-ink">
@@ -1179,7 +1162,16 @@ export default function VehicleBookingModal({
                         <button
                           key={vehicle.resource_id || vehicle.id}
                           type="button"
-                          onClick={() => selectAlternativeVehicle(vehicle)}
+                          onClick={() => submitRecommendation({
+                            resource: vehicle,
+                            replaces_resource_id:
+                              approvedVehicleConflicts[0]?.vehicle.resource_id ||
+                              approvedVehicleConflicts[0]?.vehicle.id,
+                            start_date: formData.start_date,
+                            end_date: formData.end_date,
+                            start_time: formData.start_time,
+                            end_time: formData.end_time,
+                          })}
                           className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-100"
                         >
                           Use {vehicle.name}
@@ -1204,7 +1196,10 @@ export default function VehicleBookingModal({
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => applySlot(slot)}
+                      onClick={() => submitRecommendation({
+                        ...slot,
+                        resource: selectedVehicle,
+                      })}
                       className="rounded-full border border-line bg-white px-3 py-1.5 text-[11px] font-medium text-ink transition-all hover:border-brand hover:bg-brand/5 hover:text-brand"
                     >
                       {formatSlotLabel(slot.start_time, slot.end_time)}
@@ -1244,10 +1239,8 @@ export default function VehicleBookingModal({
                   <Loader2 size={14} className="animate-spin" />
                   Submitting...
                 </>
-              ) : isDirectUse ? (
-                "Allocate"
               ) : (
-                "Submit Request"
+                "Confirm Booking"
               )}
             </button>
           </div>

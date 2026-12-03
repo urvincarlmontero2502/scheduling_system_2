@@ -302,8 +302,8 @@ export default function Overview() {
       labelColor: "text-orange-600",
     },
     {
-      label: "Approved requests",
-      value: statsLoading ? "..." : (stats.approved ?? 0),
+      label: "Confirmed bookings",
+      value: statsLoading ? "..." : (stats.confirmed ?? 0),
       icon: CheckCircle,
       color: "text-green-600",
       labelColor: "text-green-700",

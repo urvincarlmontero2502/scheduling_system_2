@@ -51,7 +51,7 @@ function formatTime(timeStr) {
 
 const STATUS_CONFIG = {
   pending: { label: "Pending", className: "border-amber-200 bg-amber-50 text-amber-700", icon: <Clock size={14} /> },
-  approved: { label: "Approved", className: "border-blue-200 bg-blue-50 text-blue-700", icon: <CheckCircle size={14} /> },
+  confirmed: { label: "Confirmed", className: "border-blue-200 bg-blue-50 text-blue-700", icon: <CheckCircle size={14} /> },
   rejected: { label: "Rejected", className: "border-rose-200 bg-rose-50 text-rose-700", icon: <XCircle size={14} /> },
 };
 
@@ -75,19 +75,20 @@ export default function BookingDetailModal({
   const [removalRequestStatus, setRemovalRequestStatus] = useState("");
 
   const bookingId = booking?.id || booking?.booking_id;
-  const status = (booking?.status || "pending").toLowerCase();
+  const rawStatus = (booking?.status || "pending").toLowerCase();
+  const status = rawStatus === "approved" ? "confirmed" : rawStatus;
   const isPending = status === "pending";
   const canRemoveBooking =
     onDelete &&
     ((isPending && canRemovePending) ||
-      (status === "approved" && canRemoveApproved) ||
+      (status === "confirmed" && canRemoveApproved) ||
       (status === "rejected" && canRemoveRejected));
 
   useEffect(() => {
     let active = true;
     setRemovalRequestStatus("");
 
-    if (!bookingId || !canRequestRemoval || !["pending", "approved"].includes(status)) {
+    if (!bookingId || !canRequestRemoval || !["pending", "confirmed"].includes(status)) {
       return () => {
         active = false;
       };
@@ -323,7 +324,7 @@ export default function BookingDetailModal({
             <strong>${hasAmount ? escapeHtml(formatResourcePrice(amount)) : "For assessment at the municipal office"}</strong>
           </div>
           <p class="note">
-            This SOA is for the approved booking shown above and is not an official receipt.
+            This SOA is for the confirmed booking shown above and is not an official receipt.
             Bring this statement to the municipal office and quote the reference number to make payment.
             ${hasAmount ? "The amount is subject to verification by the municipal office." : "The payable amount will be assessed by the municipal office."}
           </p>
@@ -591,7 +592,7 @@ export default function BookingDetailModal({
                   <Check size={14} /> Approve
                 </button>
               </>
-            ) : ["pending", "approved"].includes(status) && canRequestRemoval && onRequestRemoval ? (
+            ) : ["pending", "confirmed"].includes(status) && canRequestRemoval && onRequestRemoval ? (
               removalRequestStatus === "pending" ? (
                 <span className="flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-amber-50 px-4 text-sm font-medium text-amber-700 sm:w-auto">
                   <Clock size={14} /> Removal request pending
@@ -605,7 +606,7 @@ export default function BookingDetailModal({
                 </button>
               )
             ) : null}
-            {status === "approved" && (
+            {status === "confirmed" && (
               <button
                 onClick={handleGenerateSOA}
                 className="flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 text-sm font-medium text-white transition-colors hover:bg-blue-700 sm:w-auto"
@@ -614,7 +615,7 @@ export default function BookingDetailModal({
               </button>
             )}
             {canModerate &&
-              !["pending", "approved"].includes(status) &&
+              !["pending", "confirmed"].includes(status) &&
               !(status === "rejected" && canRemoveRejected) && (
               <span className="flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-slate-100 px-4 text-sm font-medium text-slate-500 sm:w-auto">
                 <FileText size={14} /> No actions available

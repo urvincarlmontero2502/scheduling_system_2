@@ -30,6 +30,26 @@ import { SkeletonResourceCard } from "../components/Skeleton";
 import ConfirmModal from "../components/ConfirmModal";
 import { compressImageFile } from "../utils/imageCompression";
 
+const WEEKDAYS = [
+  ["monday", "Monday"],
+  ["tuesday", "Tuesday"],
+  ["wednesday", "Wednesday"],
+  ["thursday", "Thursday"],
+  ["friday", "Friday"],
+  ["saturday", "Saturday"],
+  ["sunday", "Sunday"],
+];
+
+const defaultOperatingHours = () =>
+  Object.fromEntries(
+    WEEKDAYS.map(([day]) => [day, { open: "08:00", close: "18:00" }]),
+  );
+
+const resourceOperatingHours = (hours) => ({
+  ...defaultOperatingHours(),
+  ...(hours || {}),
+});
+
 /** Status badge configuration */
 const STATUS_VARIANTS = {
   available: {
@@ -110,13 +130,21 @@ export default function Resources() {
   const [confirmActionType, setConfirmActionType] = useState(null); // "delete" or "maintenance"
   const [selectedResource, setSelectedResource] = useState(null);
   const [resourceType, setResourceType] = useState(null);
-  const [isDirectUse, setIsDirectUse] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [blockedPeriods, setBlockedPeriods] = useState([]);
+  const [blockedPeriodDraft, setBlockedPeriodDraft] = useState({
+    start_date: "",
+    end_date: "",
+    reason: "",
+  });
+  const [isSavingBlockedPeriod, setIsSavingBlockedPeriod] = useState(false);
 
   // Form state for creating/editing resources
   const [formData, setFormData] = useState({
     name: "",
     type: "facility",
+    resource_type: "",
+    operating_hours: defaultOperatingHours(),
     description: "",
     capacity: "",
     buffer_minutes: 30,
@@ -132,6 +160,8 @@ export default function Resources() {
       setFormData({
         name: resource.name || "",
         type: resource.type || "facility",
+        resource_type: resource.resource_type || "",
+        operating_hours: resourceOperatingHours(resource.operating_hours),
         description: resource.description || "",
         capacity: resource.capacity
           ? resource.capacity.replace(" pax", "")
@@ -142,11 +172,15 @@ export default function Resources() {
         inclusions: resource.inclusions || "",
         images: [],
       });
+      setBlockedPeriods(resource.blocked_periods || []);
     } else {
       setEditingResource(null);
+      setBlockedPeriods([]);
       setFormData({
         name: "",
         type: "facility",
+        resource_type: "",
+        operating_hours: defaultOperatingHours(),
         description: "",
         capacity: "",
         buffer_minutes: 30,
@@ -156,13 +190,13 @@ export default function Resources() {
         images: [],
       });
     }
+    setBlockedPeriodDraft({ start_date: "", end_date: "", reason: "" });
     setIsModalOpen(true);
   };
 
-  const handleOpenRequestModal = (item, direct = false) => {
+  const handleOpenRequestModal = (item) => {
     setSelectedResource(item);
     setResourceType(item?.type?.toLowerCase() || null);
-    setIsDirectUse(direct);
   };
 
   const handleDelete = (item) => {
@@ -183,6 +217,48 @@ export default function Resources() {
     setConfirmModalOpen(true);
   };
 
+  const handleAddBlockedPeriod = async () => {
+    const resourceId = editingResource?.resource_id || editingResource?.id;
+    if (!resourceId || !blockedPeriodDraft.start_date || !blockedPeriodDraft.end_date) {
+      return;
+    }
+
+    setIsSavingBlockedPeriod(true);
+    try {
+      const response = await api.createResourceBlockedPeriod(resourceId, blockedPeriodDraft);
+      setBlockedPeriods((current) => [...current, response.data.blocked_period]);
+      setBlockedPeriodDraft({ start_date: "", end_date: "", reason: "" });
+      toast.success("Blocked dates added.");
+      refetchResources();
+    } catch (error) {
+      toast.error(
+        error?.response?.data?.message ||
+          "Could not add the blocked date range.",
+      );
+    } finally {
+      setIsSavingBlockedPeriod(false);
+    }
+  };
+
+  const handleRemoveBlockedPeriod = async (periodId) => {
+    const resourceId = editingResource?.resource_id || editingResource?.id;
+    if (!resourceId) return;
+
+    try {
+      await api.deleteResourceBlockedPeriod(resourceId, periodId);
+      setBlockedPeriods((current) =>
+        current.filter((period) => String(period.id) !== String(periodId)),
+      );
+      toast.success("Blocked dates removed.");
+      refetchResources();
+    } catch (error) {
+      toast.error(
+        error?.response?.data?.message ||
+          "Could not remove the blocked date range.",
+      );
+    }
+  };
+
   const handleBookingSubmit = (payload) => {
     const apiPayload = {
       resource_id: payload.item_id,
@@ -199,53 +275,20 @@ export default function Resources() {
       address: payload.address || null,
       attendees: payload.attendees ? Number(payload.attendees) : null,
       priority: payload.priority || "normal",
-      status: payload.status || "pending",
-      accept_pending_conflicts: payload.accept_pending_conflicts || false,
     };
-
-    const cachedResources = readCache(CACHE_KEYS.RESOURCES) || [];
-    const isDirectUse = payload.status === "approved";
-    const selectedResourceIds = payload.resource_ids || [payload.item_id];
-
-    if (isDirectUse) {
-      const updated = cachedResources.map((r) =>
-        selectedResourceIds.some(
-          (id) => String(r.resource_id || r.id) === String(id),
-        )
-          ? { ...r, available: false, status: "booked" }
-          : r,
-      );
-      writeCache(CACHE_KEYS.RESOURCES, updated);
-    }
 
     return api
       .createBooking(apiPayload)
-      .then(() => {
+      .then((response) => {
         invalidateCache(CACHE_KEYS.HEALTH);
         refetchResources();
         setSelectedResource(null);
         setResourceType(null);
-        toast.success(
-          isDirectUse
-            ? "Resource allocated successfully!"
-            : "Booking request submitted successfully!",
-        );
+        toast.success("Booking confirmed.");
+        window.dispatchEvent(new Event("bookingUpdated"));
+        return response;
       })
       .catch((err) => {
-        if (isDirectUse) {
-          const restored = cachedResources.map((r) =>
-            selectedResourceIds.some(
-              (id) => String(r.resource_id || r.id) === String(id),
-            )
-              ? { ...r, available: true, status: "available" }
-              : r,
-          );
-          writeCache(CACHE_KEYS.RESOURCES, restored);
-          refetchResources();
-        }
-
-        window.dispatchEvent(new Event("bookingUpdated"));
-
         if (err?.response?.status === 409) {
           const data = err?.response?.data || {};
           throw {
@@ -253,7 +296,7 @@ export default function Resources() {
             message: data.message || "The selected resource is unavailable during this time.",
             alternatives: data.alternatives || [],
             suggestions: data.suggestions || [],
-            pendingConflicts: data.pending_conflicts || [],
+            recommendations: data.recommendations || [],
           };
         }
 
@@ -428,6 +471,16 @@ export default function Resources() {
     const data = new FormData();
     data.append("name", formData.name);
     data.append("type", formData.type);
+    data.append("resource_type", formData.resource_type.trim());
+    WEEKDAYS.forEach(([day]) => {
+      const hours = formData.operating_hours?.[day];
+      if (!hours) {
+        data.append(`operating_hours[${day}][closed]`, "1");
+      } else {
+        data.append(`operating_hours[${day}][open]`, hours.open);
+        data.append(`operating_hours[${day}][close]`, hours.close);
+      }
+    });
     data.append("description", formData.description || "");
     data.append("buffer_minutes", formData.buffer_minutes);
     if (formData.type === "facility") {
@@ -869,7 +922,6 @@ export default function Resources() {
         onClose={() => {
           setSelectedResource(null);
           setResourceType(null);
-          setIsDirectUse(false);
         }}
         onSubmit={(payload) =>
           handleBookingSubmit({
@@ -879,11 +931,9 @@ export default function Resources() {
           })
         }
         selectedVehicle={selectedResource}
-        onSelectVehicle={setSelectedResource}
         availableVehicles={resources.filter(
           (resource) => resource.type?.toLowerCase() === "vehicle",
         )}
-        isDirectUse={isDirectUse}
       />
 
       {/* Facility Booking Modal */}
@@ -892,7 +942,6 @@ export default function Resources() {
         onClose={() => {
           setSelectedResource(null);
           setResourceType(null);
-          setIsDirectUse(false);
         }}
         onSubmit={(payload) =>
           handleBookingSubmit({
@@ -905,8 +954,6 @@ export default function Resources() {
         availableFacilities={resources.filter(
           (resource) => resource.type?.toLowerCase() === "facility",
         )}
-        onSelectFacility={setSelectedResource}
-        isDirectUse={isDirectUse}
       />
 
       {/* Add / Edit Resource Modal */}
@@ -953,6 +1000,25 @@ export default function Resources() {
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Comparable resource group
+                </label>
+                <input
+                  type="text"
+                  maxLength={100}
+                  value={formData.resource_type}
+                  onChange={(e) =>
+                    setFormData({ ...formData, resource_type: e.target.value })
+                  }
+                  className="w-full rounded-md border border-slate-200 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  placeholder="e.g., basketball_court or heavy_machine"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Resources with the same group can be suggested as alternatives.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
                   {formData.type === "facility"
                     ? "Capacity (pax)"
                     : "Unit Name / Plate"}
@@ -993,6 +1059,171 @@ export default function Resources() {
                   className="w-full rounded-md border border-slate-200 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
                 />
               </div>
+
+              <div className="rounded-md border border-slate-200 p-3">
+                <div className="mb-2">
+                  <p className="text-xs font-medium text-slate-700">
+                    Operating hours by weekday
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Defaults to 08:00-18:00. Closed days cannot be booked.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  {WEEKDAYS.map(([day, label]) => {
+                    const hours = formData.operating_hours?.[day];
+                    return (
+                      <div
+                        key={day}
+                        className="grid grid-cols-[1fr_auto_auto] items-center gap-2"
+                      >
+                        <label className="flex items-center gap-2 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(hours)}
+                            onChange={(event) =>
+                              setFormData((current) => ({
+                                ...current,
+                                operating_hours: {
+                                  ...current.operating_hours,
+                                  [day]: event.target.checked
+                                    ? { open: "08:00", close: "18:00" }
+                                    : null,
+                                },
+                              }))
+                            }
+                          />
+                          {label}
+                        </label>
+                        <input
+                          type="time"
+                          aria-label={`${label} opening time`}
+                          disabled={!hours}
+                          value={hours?.open || ""}
+                          onChange={(event) =>
+                            setFormData((current) => ({
+                              ...current,
+                              operating_hours: {
+                                ...current.operating_hours,
+                                [day]: {
+                                  ...current.operating_hours[day],
+                                  open: event.target.value,
+                                },
+                              },
+                            }))
+                          }
+                          className="rounded border border-slate-200 px-1.5 py-1 text-xs disabled:bg-slate-100"
+                        />
+                        <input
+                          type="time"
+                          aria-label={`${label} closing time`}
+                          disabled={!hours}
+                          value={hours?.close || ""}
+                          onChange={(event) =>
+                            setFormData((current) => ({
+                              ...current,
+                              operating_hours: {
+                                ...current.operating_hours,
+                                [day]: {
+                                  ...current.operating_hours[day],
+                                  close: event.target.value,
+                                },
+                              },
+                            }))
+                          }
+                          className="rounded border border-slate-200 px-1.5 py-1 text-xs disabled:bg-slate-100"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {editingResource && (
+                <div className="rounded-md border border-slate-200 p-3">
+                  <p className="text-xs font-medium text-slate-700">
+                    Blocked dates
+                  </p>
+                  <p className="mb-2 text-[11px] text-slate-500">
+                    These date ranges cannot be booked, regardless of operating hours.
+                  </p>
+                  {blockedPeriods.length > 0 && (
+                    <ul className="mb-3 space-y-1">
+                      {blockedPeriods.map((period) => (
+                        <li
+                          key={period.id}
+                          className="flex items-center justify-between gap-2 rounded bg-slate-50 px-2 py-1.5 text-[11px]"
+                        >
+                          <span>
+                            {period.start_date}–{period.end_date}
+                            {period.reason ? ` · ${period.reason}` : ""}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveBlockedPeriod(period.id)}
+                            className="text-rose-600 hover:text-rose-800"
+                          >
+                            Remove
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="date"
+                      aria-label="Blocked range start date"
+                      value={blockedPeriodDraft.start_date}
+                      onChange={(event) =>
+                        setBlockedPeriodDraft((current) => ({
+                          ...current,
+                          start_date: event.target.value,
+                        }))
+                      }
+                      className="rounded border border-slate-200 px-2 py-1.5 text-xs"
+                    />
+                    <input
+                      type="date"
+                      aria-label="Blocked range end date"
+                      min={blockedPeriodDraft.start_date || undefined}
+                      value={blockedPeriodDraft.end_date}
+                      onChange={(event) =>
+                        setBlockedPeriodDraft((current) => ({
+                          ...current,
+                          end_date: event.target.value,
+                        }))
+                      }
+                      className="rounded border border-slate-200 px-2 py-1.5 text-xs"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={255}
+                    aria-label="Reason for blocked dates"
+                    placeholder="Reason (optional)"
+                    value={blockedPeriodDraft.reason}
+                    onChange={(event) =>
+                      setBlockedPeriodDraft((current) => ({
+                        ...current,
+                        reason: event.target.value,
+                      }))
+                    }
+                    className="mt-2 w-full rounded border border-slate-200 px-2 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddBlockedPeriod}
+                    disabled={
+                      isSavingBlockedPeriod ||
+                      !blockedPeriodDraft.start_date ||
+                      !blockedPeriodDraft.end_date
+                    }
+                    className="mt-2 rounded bg-blue-50 px-2.5 py-1.5 text-[11px] font-medium text-blue-700 disabled:opacity-50"
+                  >
+                    {isSavingBlockedPeriod ? "Adding..." : "Add blocked dates"}
+                  </button>
+                </div>
+              )}
 
               {formData.type === "facility" && (
                 <div>

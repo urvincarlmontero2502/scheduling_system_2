@@ -130,7 +130,7 @@ class BookingRemovalRequestTest extends TestCase
     public function test_staff_cannot_request_removal_of_another_users_booking(): void
     {
         $otherStaff = $this->createUser('staff', 'Poblacion');
-        $booking = $this->createBooking($otherStaff, 'approved');
+        $booking = $this->createBooking($otherStaff, 'confirmed');
         Sanctum::actingAs($this->staff);
 
         $this->postJson("/api/bookings/{$booking->booking_id}/removal-request")
@@ -139,7 +139,7 @@ class BookingRemovalRequestTest extends TestCase
 
     public function test_barangay_admin_can_approve_own_barangays_request_but_other_barangay_admin_cannot(): void
     {
-        $booking = $this->createBooking($this->staff, 'approved');
+        $booking = $this->createBooking($this->staff, 'confirmed');
         $removalRequest = BookingRemovalRequest::create([
             'booking_id' => $booking->booking_id,
             'requested_by' => $this->staff->user_id,
@@ -172,7 +172,7 @@ class BookingRemovalRequestTest extends TestCase
     public function test_barangay_admin_cannot_directly_remove_an_approved_booking_from_another_barangay(): void
     {
         $otherStaff = $this->createUser('staff', 'Bunga');
-        $booking = $this->createBooking($otherStaff, 'approved');
+        $booking = $this->createBooking($otherStaff, 'confirmed');
         Sanctum::actingAs($this->barangayAdmin);
 
         $this->deleteJson("/api/bookings/{$booking->booking_id}")
@@ -181,7 +181,7 @@ class BookingRemovalRequestTest extends TestCase
 
     public function test_barangay_admin_can_directly_remove_an_approved_booking_from_their_barangay(): void
     {
-        $booking = $this->createBooking($this->staff, 'approved');
+        $booking = $this->createBooking($this->staff, 'confirmed');
         Sanctum::actingAs($this->barangayAdmin);
 
         $this->deleteJson("/api/bookings/{$booking->booking_id}")
@@ -228,7 +228,7 @@ class BookingRemovalRequestTest extends TestCase
 
     public function test_removed_booking_list_is_scoped_to_the_authenticated_user_and_barangay(): void
     {
-        $owned = $this->createBooking($this->staff, 'approved');
+        $owned = $this->createBooking($this->staff, 'confirmed');
         $other = $this->createBooking($this->createUser('staff', 'Bunga'), 'pending');
         $owned->delete();
         $other->delete();
@@ -248,8 +248,8 @@ class BookingRemovalRequestTest extends TestCase
 
     public function test_only_admins_and_barangay_admins_can_restore_and_barangay_admins_are_scoped(): void
     {
-        $owned = $this->createBooking($this->staff, 'approved');
-        $other = $this->createBooking($this->createUser('staff', 'Bunga'), 'approved');
+        $owned = $this->createBooking($this->staff, 'confirmed');
+        $other = $this->createBooking($this->createUser('staff', 'Bunga'), 'confirmed');
         $owned->delete();
         $other->delete();
 
@@ -267,7 +267,7 @@ class BookingRemovalRequestTest extends TestCase
 
     public function test_admin_can_permanently_delete_a_removed_booking_and_its_removal_requests(): void
     {
-        $booking = $this->createBooking($this->staff, 'approved');
+        $booking = $this->createBooking($this->staff, 'confirmed');
         $booking->delete();
         $removalRequest = BookingRemovalRequest::create([
             'booking_id' => $booking->booking_id,
@@ -297,7 +297,7 @@ class BookingRemovalRequestTest extends TestCase
 
     public function test_permanent_booking_deletion_requires_admin_and_a_removed_booking(): void
     {
-        $booking = $this->createBooking($this->staff, 'approved');
+        $booking = $this->createBooking($this->staff, 'confirmed');
 
         Sanctum::actingAs($this->staff);
         $this->deleteJson("/api/bookings/{$booking->booking_id}/force")->assertForbidden();
@@ -310,9 +310,9 @@ class BookingRemovalRequestTest extends TestCase
 
     public function test_conflicting_pending_or_approved_booking_cannot_be_restored(): void
     {
-        $removed = $this->createBooking($this->staff, 'approved');
+        $removed = $this->createBooking($this->staff, 'confirmed');
         $removed->delete();
-        $this->createBooking($this->staff, 'approved');
+        $this->createBooking($this->staff, 'confirmed');
         Sanctum::actingAs($this->barangayAdmin);
 
         $this->postJson("/api/bookings/{$removed->booking_id}/restore")

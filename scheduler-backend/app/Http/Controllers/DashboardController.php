@@ -13,8 +13,8 @@ class DashboardController extends Controller
             'pending' => BookingRequest::notSpecialEvent()
                 ->where('status', 'pending')
                 ->count(),
-            'approved' => BookingRequest::notSpecialEvent()
-                ->where('status', 'approved')
+            'confirmed' => BookingRequest::notSpecialEvent()
+                ->where('status', 'confirmed')
                 ->count(),
             'resources' => Resource::count(),
         ]);

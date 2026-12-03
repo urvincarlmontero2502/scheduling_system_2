@@ -226,7 +226,8 @@ export default function BookingHistory() {
       (status === "completed" ||
         status === "rejected" ||
         status === "cancelled" ||
-        status === "approved")
+        status === "approved" ||
+        status === "confirmed")
     );
   });
 
@@ -249,7 +250,10 @@ export default function BookingHistory() {
 
     const matchesSearch = searchText.includes(search.toLowerCase());
     const matchesStatus =
-      listMode === "removed" || statusFilter === "all" || status === statusFilter;
+      listMode === "removed" ||
+      statusFilter === "all" ||
+      status === statusFilter ||
+      (statusFilter === "approved" && status === "confirmed");
 
     return matchesSearch && matchesStatus;
   });
@@ -790,7 +794,7 @@ export default function BookingHistory() {
               >
                 <option value="all">All History</option>
                 <option value="completed">Completed</option>
-                <option value="approved">Approved</option>
+                <option value="approved">Confirmed</option>
                 <option value="rejected">Rejected</option>
                 <option value="cancelled">Cancelled</option>
               </select>
@@ -898,7 +902,7 @@ export default function BookingHistory() {
                     const status = (booking.status || "").toLowerCase();
 
                     const statusBadgeClass =
-                      status === "approved"
+                      status === "approved" || status === "confirmed"
                         ? "bg-blue-50 text-blue-700 border border-blue-200/60"
                         : status === "rejected"
                           ? "bg-rose-50 text-rose-700 border border-rose-200/60"

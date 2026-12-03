@@ -36,7 +36,7 @@ class BookingApproved extends Mailable
     public function envelope(): Envelope
     {
         return new Envelope(
-            subject: 'Booking approved | '.$this->soa['reference_number'],
+            subject: 'Booking confirmed | '.$this->soa['reference_number'],
         );
     }
 

@@ -277,6 +277,16 @@ export const updateResource = (id, payload) => {
   return client.put(`/resources/${id}`, payload);
 };
 
+export const createResourceBlockedPeriod = (resourceId, payload) => {
+  invalidateCache(CACHE_KEYS.RESOURCES);
+  return client.post(`/resources/${resourceId}/blocked-periods`, payload);
+};
+
+export const deleteResourceBlockedPeriod = (resourceId, periodId) => {
+  invalidateCache(CACHE_KEYS.RESOURCES);
+  return client.delete(`/resources/${resourceId}/blocked-periods/${periodId}`);
+};
+
 export const deleteResource = (id) => {
   invalidateCache(CACHE_KEYS.RESOURCES);
   return client.delete(`/resources/${id}`);

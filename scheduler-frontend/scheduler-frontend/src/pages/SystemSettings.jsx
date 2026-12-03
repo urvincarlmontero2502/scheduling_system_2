@@ -100,7 +100,7 @@ export default function SystemSettings() {
               Booking reminders
             </h2>
             <p className="mt-1 text-sm leading-6 text-slate-600">
-              Choose how early to email a reminder for approved bookings. This
+              Choose how early to email a reminder for confirmed bookings. This
               setting applies across the system.
             </p>
           </div>
@@ -136,7 +136,7 @@ export default function SystemSettings() {
           <Clock3 size={18} className="mt-0.5 shrink-0 text-slate-500" />
           <p>
             Reminder emails are sent at <strong>9:00 AM Philippine time</strong>.
-            Only approved bookings with a valid email address are included.
+            Only confirmed bookings with a valid email address are included.
           </p>
         </div>
 

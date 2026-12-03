@@ -76,6 +76,7 @@ class SpecialEventReservationSeeder
                                 ->where('booking_id', $existing->booking_id)
                                 ->update(['special_event_template_id' => $template->id]);
                         }
+
                         continue;
                     }
 
@@ -86,7 +87,7 @@ class SpecialEventReservationSeeder
                     if ($rejectConflicts && $this->hasBookingConflict($resourceId, $day, (int) $template->id)) {
                         throw ValidationException::withMessages([
                             'resource_ids' => [
-                                "Resource {$resourceId} already has a pending or approved booking on {$day}.",
+                                "Resource {$resourceId} already has a confirmed booking on {$day}.",
                             ],
                         ]);
                     }
@@ -100,7 +101,7 @@ class SpecialEventReservationSeeder
                         'end_date' => $day,
                         'start_time' => '07:00:00',
                         'end_time' => '17:00:00',
-                        'status' => 'approved',
+                        'status' => 'confirmed',
                         'is_special_event' => true,
                         'special_event_template_id' => $template->id,
                         'created_at' => now(),
@@ -119,7 +120,7 @@ class SpecialEventReservationSeeder
             : null;
 
         return DB::table('booking_request')
-            ->whereIn('status', ['pending', 'approved'])
+            ->where('status', 'confirmed')
             ->whereNull('deleted_at')
             ->where('start_date', '<=', $day)
             ->where('end_date', '>=', $day)

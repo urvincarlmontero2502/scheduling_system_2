@@ -1,4 +1,4 @@
-const ACTIVE_STATUSES = new Set(["pending", "approved"]);
+const ACTIVE_STATUSES = new Set(["confirmed"]);
 
 function toMinutes(date, time, isEnd = false) {
   const datePart = String(date || "").split("T")[0];

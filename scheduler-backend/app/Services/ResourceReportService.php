@@ -73,7 +73,7 @@ class ResourceReportService
         }
 
         $status = $this->statusGroup($booking);
-        $isRevenueEligible = in_array($status, ['approved', 'completed'], true);
+        $isRevenueEligible = in_array($status, ['confirmed', 'completed'], true);
         $knownAmount = round((float) $assignments->sum(
             fn (array $assignment) => $assignment['amount'] ?? 0
         ), 2);
@@ -144,7 +144,7 @@ class ResourceReportService
         }
 
         $rate = is_numeric($rate) && (float) $rate >= 0 ? (float) $rate : null;
-        $isRevenueEligible = in_array($this->statusGroup($booking), ['approved', 'completed'], true);
+        $isRevenueEligible = in_array($this->statusGroup($booking), ['confirmed', 'completed'], true);
 
         return [
             'resource_id' => $resource->resource_id,
@@ -183,7 +183,7 @@ class ResourceReportService
         }
 
         return match ($status) {
-            'approved' => 'approved',
+            'confirmed' => 'confirmed',
             'completed' => 'completed',
             'pending' => 'pending',
             'rejected' => 'rejected',
@@ -206,13 +206,13 @@ class ResourceReportService
     private function summarize(Collection $rows): array
     {
         $counts = [
-            'approved_bookings' => $rows->where('status', 'approved')->count(),
+            'confirmed_bookings' => $rows->where('status', 'confirmed')->count(),
             'completed_bookings' => $rows->where('status', 'completed')->count(),
             'pending_bookings' => $rows->where('status', 'pending')->count(),
             'rejected_bookings' => $rows->where('status', 'rejected')->count(),
             'cancelled_bookings' => $rows->where('status', 'cancelled')->count(),
         ];
-        $successfulRows = $rows->filter(fn (array $row) => in_array($row['status'], ['approved', 'completed'], true));
+        $successfulRows = $rows->filter(fn (array $row) => in_array($row['status'], ['confirmed', 'completed'], true));
         $successfulAssignments = $successfulRows->sum(fn (array $row) => count($row['resource_assignments']));
         $timedAssignments = $successfulRows->sum(
             fn (array $row) => collect($row['resource_assignments'])
@@ -316,7 +316,7 @@ class ResourceReportService
                 'end_date' => $bucketEnd->toDateString(),
                 'total_bookings' => 0,
                 'resource_assignments' => 0,
-                'approved_bookings' => 0,
+                'confirmed_bookings' => 0,
                 'completed_bookings' => 0,
                 'pending_bookings' => 0,
                 'rejected_bookings' => 0,
@@ -352,7 +352,7 @@ class ResourceReportService
             if (isset($bucket[$row['status'].'_bookings'])) {
                 $bucket[$row['status'].'_bookings']++;
             }
-            if (in_array($row['status'], ['approved', 'completed'], true)) {
+            if (in_array($row['status'], ['confirmed', 'completed'], true)) {
                 $bucket['usage_days'] += $row['usage_days'];
                 if ($row['usage_hours'] !== null) {
                     $bucket['usage_hours'] += $row['usage_hours'];

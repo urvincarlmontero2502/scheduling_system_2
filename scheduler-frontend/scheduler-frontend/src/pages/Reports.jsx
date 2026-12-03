@@ -213,7 +213,7 @@ export default function Reports() {
       ["Summary", "Value"],
       ["Total requests", report.summary.total_bookings],
       ["Resource assignments", report.summary.resource_assignments],
-      ["Approved bookings", report.summary.approved_bookings],
+      ["Confirmed bookings", report.summary.confirmed_bookings],
       ["Completed bookings", report.summary.completed_bookings],
       ["Pending bookings", report.summary.pending_bookings],
       ["Rejected bookings", report.summary.rejected_bookings],
@@ -306,7 +306,7 @@ export default function Reports() {
   const stats = report
     ? [
         { label: "Total Requests", value: summary.total_bookings },
-        { label: "Approved", value: summary.approved_bookings },
+        { label: "Confirmed", value: summary.confirmed_bookings },
         { label: "Completed", value: summary.completed_bookings },
         { label: "Pending", value: summary.pending_bookings },
         { label: "Rejected", value: summary.rejected_bookings },
@@ -599,7 +599,7 @@ export default function Reports() {
                             {bucket.label}
                           </td>
                           <td className="px-3 py-2">{bucket.total_bookings}</td>
-                          <td className="px-3 py-2">{bucket.approved_bookings}</td>
+                          <td className="px-3 py-2">{bucket.confirmed_bookings}</td>
                           <td className="px-3 py-2">{bucket.completed_bookings}</td>
                           <td className="px-3 py-2">{bucket.pending_bookings}</td>
                           <td className="px-3 py-2">{bucket.rejected_bookings}</td>

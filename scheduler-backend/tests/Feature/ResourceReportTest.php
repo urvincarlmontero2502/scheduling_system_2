@@ -79,13 +79,13 @@ class ResourceReportTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_facility_report_counts_statuses_and_assesses_only_approved_usage(): void
+    public function test_facility_report_counts_statuses_and_assesses_only_confirmed_usage(): void
     {
         $facility = $this->makeResource('facility', 'Municipal Gymnasium', 1500);
-        $this->makeBooking($facility, $this->admin, 'approved', '2026-11-03', '2026-11-05');
+        $this->makeBooking($facility, $this->admin, 'confirmed', '2026-11-03', '2026-11-05');
         $this->makeBooking($facility, $this->admin, 'pending', '2026-11-10', '2026-11-10');
         $this->makeBooking($facility, $this->admin, 'rejected', '2026-11-12', '2026-11-12');
-        $removed = $this->makeBooking($facility, $this->admin, 'approved', '2026-11-14', '2026-11-14');
+        $removed = $this->makeBooking($facility, $this->admin, 'confirmed', '2026-11-14', '2026-11-14');
         $removed->delete();
 
         $this->getJson('/api/reports?resource_id='.$facility->resource_id.'&period=month')
@@ -95,7 +95,7 @@ class ResourceReportTest extends TestCase
             ->assertJsonPath('meta.end_date', '2026-11-30')
             ->assertJsonPath('meta.payment_tracking_available', false)
             ->assertJsonPath('summary.total_bookings', 4)
-            ->assertJsonPath('summary.approved_bookings', 1)
+            ->assertJsonPath('summary.confirmed_bookings', 1)
             ->assertJsonPath('summary.pending_bookings', 1)
             ->assertJsonPath('summary.rejected_bookings', 1)
             ->assertJsonPath('summary.cancelled_bookings', 1)
@@ -111,7 +111,7 @@ class ResourceReportTest extends TestCase
     {
         $navara = $this->makeResource('vehicle', 'Nissan Navara', null, 100);
         $van = $this->makeResource('vehicle', 'HiAce Van #1', null, 150);
-        $booking = $this->makeBooking($navara, $this->admin, 'approved', '2026-11-17', '2026-11-17', [
+        $booking = $this->makeBooking($navara, $this->admin, 'confirmed', '2026-11-17', '2026-11-17', [
             'start_time' => '08:15',
             'end_time' => '09:45',
             'price_per_hour' => 100,
@@ -140,10 +140,10 @@ class ResourceReportTest extends TestCase
             ->assertJsonPath('bookings.0.resource_names', ['HiAce Van #1']);
     }
 
-    public function test_unpriced_approved_bookings_are_marked_for_assessment(): void
+    public function test_unpriced_confirmed_bookings_are_marked_for_assessment(): void
     {
         $facility = $this->makeResource('facility', 'Unpriced Hall');
-        $this->makeBooking($facility, $this->admin, 'approved', '2026-11-17', '2026-11-17');
+        $this->makeBooking($facility, $this->admin, 'confirmed', '2026-11-17', '2026-11-17');
 
         $this->getJson('/api/reports?resource_id='.$facility->resource_id.'&period=month')
             ->assertOk()
@@ -157,7 +157,7 @@ class ResourceReportTest extends TestCase
     public function test_zero_hour_vehicle_booking_is_not_reported_as_assessed_amount(): void
     {
         $vehicle = $this->makeResource('vehicle', 'Utility Van', null, 100);
-        $this->makeBooking($vehicle, $this->admin, 'approved', '2026-11-17', '2026-11-17', [
+        $this->makeBooking($vehicle, $this->admin, 'confirmed', '2026-11-17', '2026-11-17', [
             'start_time' => '08:00',
             'end_time' => '08:00',
         ]);
@@ -186,7 +186,7 @@ class ResourceReportTest extends TestCase
     public function test_period_presets_and_custom_date_range_are_resolved_in_manila_time(): void
     {
         $facility = $this->makeResource('facility', 'Meeting Room', 1000);
-        $this->makeBooking($facility, $this->admin, 'approved', '2026-11-16', '2026-11-16');
+        $this->makeBooking($facility, $this->admin, 'confirmed', '2026-11-16', '2026-11-16');
 
         $this->getJson('/api/reports?period=week')
             ->assertOk()
@@ -220,9 +220,9 @@ class ResourceReportTest extends TestCase
         $facility = $this->makeResource('facility', 'Municipal Gymnasium', 1000);
         $poblacionStaff = $this->makeUser('staff', 'Poblacion Staff', 'Poblacion');
         $otherStaff = $this->makeUser('staff', 'Other Staff', 'San Roque');
-        $this->makeBooking($facility, $poblacionStaff, 'approved', '2026-11-17', '2026-11-17');
-        $this->makeBooking($facility, $otherStaff, 'approved', '2026-11-17', '2026-11-17');
-        $specialEvent = $this->makeBooking($facility, $otherStaff, 'approved', '2026-11-17', '2026-11-17');
+        $this->makeBooking($facility, $poblacionStaff, 'confirmed', '2026-11-17', '2026-11-17');
+        $this->makeBooking($facility, $otherStaff, 'confirmed', '2026-11-17', '2026-11-17');
+        $specialEvent = $this->makeBooking($facility, $otherStaff, 'confirmed', '2026-11-17', '2026-11-17');
         $specialEvent->update(['is_special_event' => true]);
 
         $barangayAdmin = $this->makeUser('barangay_admin', 'Barangay Admin', 'Poblacion');

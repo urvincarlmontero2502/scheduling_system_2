@@ -154,7 +154,7 @@ class SpecialEventTemplateTest extends TestCase
             'end_date' => '2027-08-11',
             'start_time' => '07:00:00',
             'end_time' => '17:00:00',
-            'status' => 'approved',
+            'status' => 'confirmed',
             'is_special_event' => true,
         ]);
 
@@ -217,7 +217,7 @@ class SpecialEventTemplateTest extends TestCase
             'end_date' => '2026-07-21',
             'start_time' => '07:00:00',
             'end_time' => '17:00:00',
-            'status' => 'approved',
+            'status' => 'confirmed',
             'is_special_event' => true,
             'special_event_template_id' => $templateId,
         ]);
@@ -261,7 +261,7 @@ class SpecialEventTemplateTest extends TestCase
             'end_date' => '2027-07-21',
             'start_time' => '08:00:00',
             'end_time' => '09:00:00',
-            'status' => 'approved',
+            'status' => 'confirmed',
             'is_special_event' => false,
         ]);
 

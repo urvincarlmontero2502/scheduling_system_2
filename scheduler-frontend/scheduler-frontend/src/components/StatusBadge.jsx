@@ -1,6 +1,7 @@
 const STYLES = {
   pending: 'text-status-pending bg-status-pendingBg',
   approved: 'text-status-approved bg-status-approvedBg',
+  confirmed: 'text-status-approved bg-status-approvedBg',
   rejected: 'text-status-rejected bg-status-rejectedBg',
   completed: 'text-blue-700 bg-blue-100',
   cancelled: 'text-gray-700 bg-gray-100',
@@ -9,7 +10,7 @@ const STYLES = {
 
 const LABELS = {
   pending: 'Pending',
-  approved: 'Approved',
+  approved: 'Confirmed',
   rejected: 'Rejected',
   completed: 'Completed',
   cancelled: 'Cancelled',
