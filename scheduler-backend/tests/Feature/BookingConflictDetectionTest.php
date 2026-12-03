@@ -64,6 +64,7 @@ class BookingConflictDetectionTest extends TestCase
             $table->unsignedTinyInteger('people_affected_score')->default(0);
             $table->boolean('allows_document')->default(false);
             $table->boolean('requires_document')->default(false);
+            $table->string('applies_to')->default('all');
             $table->boolean('is_active')->default(true);
             $table->unsignedSmallInteger('sort_order')->default(0);
             $table->timestamps();
@@ -117,6 +118,28 @@ class BookingConflictDetectionTest extends TestCase
                 'requires_document' => true,
                 'is_active' => true,
                 'sort_order' => 3,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+        ]);
+        DB::table('priority_categories')->insert([
+            [
+                'id' => 4,
+                'slug' => 'vehicle-participant-transport',
+                'name' => 'Vehicle participant transport',
+                'description' => 'Vehicle-only transportation category.',
+                'tier' => 3,
+                'applies_to' => 'vehicle',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 5,
+                'slug' => 'facility-community-program',
+                'name' => 'Facility community program',
+                'description' => 'Facility-only community program category.',
+                'tier' => 3,
+                'applies_to' => 'facility',
                 'created_at' => now(),
                 'updated_at' => now(),
             ],
@@ -256,6 +279,78 @@ class BookingConflictDetectionTest extends TestCase
         Carbon::setTestNow();
 
         parent::tearDown();
+    }
+
+    public function test_priority_category_endpoint_filters_by_resource_type_and_returns_all_without_a_filter(): void
+    {
+        $this->getJson('/api/priority-categories?resource_type=vehicle')
+            ->assertOk()
+            ->assertJsonCount(4)
+            ->assertJsonFragment(['slug' => 'vehicle-participant-transport'])
+            ->assertJsonMissing(['slug' => 'facility-community-program']);
+
+        $this->getJson('/api/priority-categories?resource_type=facility')
+            ->assertOk()
+            ->assertJsonCount(4)
+            ->assertJsonFragment(['slug' => 'facility-community-program'])
+            ->assertJsonMissing(['slug' => 'vehicle-participant-transport']);
+
+        $this->getJson('/api/priority-categories')
+            ->assertOk()
+            ->assertJsonCount(5)
+            ->assertJsonFragment(['slug' => 'vehicle-participant-transport'])
+            ->assertJsonFragment(['slug' => 'facility-community-program']);
+    }
+
+    public function test_vehicle_booking_accepts_a_vehicle_only_purpose_category(): void
+    {
+        $vehicle = Resource::create([
+            'name' => 'Community Transport Van',
+            'type' => 'vehicle',
+            'status' => 'available',
+        ]);
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['resource_id'] = $vehicle->resource_id;
+        $payload['priority_category_id'] = 4;
+
+        $this->postJson('/api/bookings', $payload)
+            ->assertCreated()
+            ->assertJsonPath('priority_category_id', 4);
+
+        $this->assertDatabaseHas('booking_request', [
+            'resource_id' => $vehicle->resource_id,
+            'priority_category_id' => 4,
+        ]);
+    }
+
+    public function test_facility_booking_rejects_a_vehicle_only_purpose_category(): void
+    {
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['priority_category_id'] = 4;
+
+        $this->postJson('/api/bookings', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['priority_category_id']);
+
+        $this->assertDatabaseCount('booking_request', 0);
+    }
+
+    public function test_vehicle_booking_rejects_a_facility_only_purpose_category(): void
+    {
+        $vehicle = Resource::create([
+            'name' => 'Community Transport Van',
+            'type' => 'vehicle',
+            'status' => 'available',
+        ]);
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['resource_id'] = $vehicle->resource_id;
+        $payload['priority_category_id'] = 5;
+
+        $this->postJson('/api/bookings', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['priority_category_id']);
+
+        $this->assertDatabaseCount('booking_request', 0);
     }
 
     public function test_booking_request_rejects_dates_before_today_in_manila(): void

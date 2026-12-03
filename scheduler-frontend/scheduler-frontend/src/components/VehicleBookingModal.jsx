@@ -114,7 +114,7 @@ export default function VehicleBookingModal({
     if (!isOpen) return undefined;
     let active = true;
     api
-      .fetchPriorityCategories()
+      .fetchPriorityCategories("vehicle")
       .then((response) => {
         if (active) {
           setPriorityCategories(

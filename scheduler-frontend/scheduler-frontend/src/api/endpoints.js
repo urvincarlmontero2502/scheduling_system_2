@@ -190,7 +190,10 @@ export const resolveImageUrl = (imagePath, fullName, email, size = 64) => {
 
 // --- Bookings -----------------------------------------------------------
 export const fetchDashboardStats = () => client.get("/dashboard/stats");
-export const fetchPriorityCategories = () => client.get("/priority-categories");
+export const fetchPriorityCategories = (resourceType) =>
+  client.get("/priority-categories", {
+    params: resourceType ? { resource_type: resourceType } : undefined,
+  });
 
 export const fetchBookings = (params) => {
   if (!params) {
