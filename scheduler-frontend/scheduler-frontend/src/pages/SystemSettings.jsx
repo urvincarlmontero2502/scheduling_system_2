@@ -386,7 +386,6 @@ export default function SystemSettings() {
                     </h3>
                     <p className="mt-1 text-xs text-slate-500">
                       {category.description}
-                      {category.requires_document ? " Supporting document required." : ""}
                     </p>
                   </div>
                   <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">

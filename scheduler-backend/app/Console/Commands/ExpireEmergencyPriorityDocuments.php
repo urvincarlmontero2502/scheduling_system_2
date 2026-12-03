@@ -24,10 +24,11 @@ class ExpireEmergencyPriorityDocuments extends Command
             ->orderBy('booking_id')
             ->chunkById(100, function ($bookings) use ($priorityService): void {
                 foreach ($bookings as $booking) {
+                    $booking->loadMissing('priorityCategory');
                     $booking->update([
                         'priority_document_status' => 'overdue',
-                        'priority_score' => $priorityService->regularWeight(),
-                        'priority_decision' => 'regular_priority_document_expired',
+                        'priority_score' => $priorityService->scoreFor($booking->priorityCategory),
+                        'priority_decision' => 'category_priority_document_expired',
                     ]);
                     $priorityService->recordDecision($booking, 'emergency_document_expired');
 
@@ -36,7 +37,7 @@ class ExpireEmergencyPriorityDocuments extends Command
                         'user_id' => $booking->user_id,
                         'type' => 'PRIORITY_DOCUMENT_OVERDUE',
                         'title' => 'Priority document verification expired',
-                        'message' => 'The Emergency response document was not verified within 24 hours. The booking remains confirmed at regular priority.',
+                        'message' => 'The Emergency response document deadline passed. The booking priority remains based on its purpose category.',
                         'is_read' => false,
                         'created_at' => Carbon::now('Asia/Manila'),
                     ]);

@@ -3,6 +3,7 @@ import * as api from "../api/endpoints";
 import { getTodayDateInManila } from "../utils/bookingDates";
 import { findAvailableAlternativeResources } from "../utils/bookingAlternatives";
 import { getBookingResourceIds } from "../utils/bookingResources";
+import { isSpecialEvent } from "../utils/specialEvents";
 import {
   calculateHourlyRentalEstimate,
   dateTimeToMinutes,
@@ -91,7 +92,6 @@ export default function VehicleBookingModal({
   });
   const [priorityCategories, setPriorityCategories] = useState([]);
   const [priorityCategoriesError, setPriorityCategoriesError] = useState("");
-  const [priorityDocument, setPriorityDocument] = useState(null);
   const [currentMonthDate, setCurrentMonthDate] = useState(new Date());
   const [submitting, setSubmitting] = useState(false);
   const [bookings, setBookings] = useState([]);
@@ -252,6 +252,7 @@ export default function VehicleBookingModal({
   bookings.forEach((b) => {
     const isApproved = isApprovedStatus(b.status);
     const isPending = isPendingStatus(b.status);
+    const isSpecial = isSpecialEvent(b);
     if (!isApproved && !isPending) return;
 
     if (!selectedVehicleIds.some((id) => isMatch(b, id))) return;
@@ -268,7 +269,8 @@ export default function VehicleBookingModal({
     for (let i = 0; cur <= last && i < 366; i++) {
       const key = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`;
       dayStatus[key] = dayStatus[key] || {};
-      if (isApproved) dayStatus[key].approved = true;
+      if (isSpecial) dayStatus[key].specialEvent = true;
+      if (isApproved && !isSpecial) dayStatus[key].approved = true;
       if (isPending) dayStatus[key].pending = true;
       cur.setDate(cur.getDate() + 1);
     }
@@ -586,6 +588,12 @@ export default function VehicleBookingModal({
           {day}
           {st && (
             <span className="absolute bottom-[1px] left-1/2 flex -translate-x-1/2 items-center gap-0.5">
+              {st.specialEvent && (
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-purple-600 ring-1 ring-white"
+                  title="Special event"
+                />
+              )}
               {st.approved && (
                 <span className="h-1 w-1 rounded-full bg-blue-500 ring-1 ring-white" />
               )}
@@ -637,6 +645,9 @@ export default function VehicleBookingModal({
           <span className="flex items-center gap-1.5">
             <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> Pending
           </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-purple-600" /> Special event
+          </span>
         </div>
       </div>
     );
@@ -649,7 +660,6 @@ export default function VehicleBookingModal({
     formData.end_date >= minimumBookingDate &&
     rentalEstimate &&
     selectedPriorityCategory &&
-    (!selectedPriorityCategory.requires_document || priorityDocument) &&
     (formData.first_name.trim() || formData.last_name.trim()) &&
     formData.cell_number.length === 11 &&
     formData.email &&
@@ -706,9 +716,6 @@ export default function VehicleBookingModal({
     selectedVehicleIds.forEach((id, index) => {
       payload.append(`resource_ids[${index}]`, String(id));
     });
-    if (priorityDocument) {
-      payload.append("priority_document", priorityDocument);
-    }
 
     Promise.resolve(onSubmit(payload))
       .then(() => {
@@ -1011,35 +1018,6 @@ export default function VehicleBookingModal({
                     Display only; it does not affect priority.
                   </p>
                 </div>
-                {selectedPriorityCategory?.allows_document && (
-                  <div>
-                    <label className="mb-1 block text-[12px] font-medium text-ink">
-                      Supporting document
-                      {selectedPriorityCategory.requires_document ? (
-                        <span className="text-rose-600"> *</span>
-                      ) : (
-                        <span className="font-normal text-steel"> (optional)</span>
-                      )}
-                    </label>
-                    <input
-                      key={selectedPriorityCategory.id}
-                      type="file"
-                      required={selectedPriorityCategory.requires_document}
-                      accept=".pdf,.jpg,.jpeg,.png"
-                      onChange={(event) =>
-                        setPriorityDocument(event.target.files?.[0] || null)
-                      }
-                      className="w-full text-[11px] text-steel file:mr-2 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:font-medium file:text-brand"
-                    />
-                    <p className="mt-1 text-[10px] text-steel">
-                      PDF, JPG, or PNG, up to 10 MB.
-                      {selectedPriorityCategory.requires_document &&
-                        " Priority stays regular until an administrator verifies it."}
-                      {selectedPriorityCategory.slug === "emergency-response" &&
-                        " Emergency response verification is due within 24 hours."}
-                    </p>
-                  </div>
-                )}
               </div>
             </div>
             {/* RIGHT: calendar + form */}
