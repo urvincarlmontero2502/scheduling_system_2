@@ -566,6 +566,32 @@ class BookingConflictDetectionTest extends TestCase
         $this->assertSame([], array_intersect($facilitySlugs, $vehicleSlugs));
     }
 
+    public function test_admin_priority_category_endpoint_returns_facility_and_vehicle_categories_with_resource_type(): void
+    {
+        Sanctum::actingAs(User::create([
+            'full_name' => 'Priority Category Admin',
+            'email' => 'priority-admin@example.test',
+            'password_hash' => 'not-a-real-password',
+            'role' => 'admin',
+        ]));
+
+        $categories = $this->getJson('/api/admin/priority-categories')
+            ->assertOk()
+            ->json();
+        $resourceTypes = array_column($categories, 'applies_to');
+        sort($resourceTypes);
+
+        $this->assertCount(24, $categories);
+        $this->assertSame(
+            array_merge(array_fill(0, 11, 'facility'), array_fill(0, 13, 'vehicle')),
+            $resourceTypes
+        );
+
+        foreach ($categories as $category) {
+            $this->assertArrayHasKey('applies_to', $category);
+        }
+    }
+
     public function test_categories_endpoint_returns_422_when_resource_type_is_missing(): void
     {
         $this->getJson('/api/priority-categories')
