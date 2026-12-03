@@ -973,7 +973,7 @@ class BookingController extends Controller
         );
         $bookingType = $isVehicleBooking ? 'vehicle' : 'facility';
 
-        if ($category->applies_to !== 'all' && $category->applies_to !== $bookingType) {
+        if ($category->applies_to !== $bookingType) {
             throw ValidationException::withMessages([
                 'priority_category_id' => ['This purpose category does not apply to the selected resource type.'],
             ]);

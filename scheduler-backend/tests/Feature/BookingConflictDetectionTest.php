@@ -8,6 +8,7 @@ use App\Models\BookingRequest;
 use App\Models\Resource;
 use App\Models\ResourceBlockedPeriod;
 use App\Models\User;
+use App\Services\BookingPriorityService;
 use App\Services\BookingStatementOfAccount;
 use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
@@ -64,7 +65,7 @@ class BookingConflictDetectionTest extends TestCase
             $table->unsignedTinyInteger('people_affected_score')->default(0);
             $table->boolean('allows_document')->default(false);
             $table->boolean('requires_document')->default(false);
-            $table->string('applies_to')->default('all');
+            $table->enum('applies_to', ['facility', 'vehicle'])->default('facility');
             $table->boolean('is_active')->default(true);
             $table->unsignedSmallInteger('sort_order')->default(0);
             $table->timestamps();
@@ -76,6 +77,7 @@ class BookingConflictDetectionTest extends TestCase
                 'name' => 'Personal/other',
                 'description' => 'Personal or other purpose.',
                 'tier' => 4,
+                'applies_to' => 'facility',
                 'safety_score' => 0,
                 'mandated_score' => 0,
                 'time_sensitivity_score' => 1,
@@ -93,6 +95,7 @@ class BookingConflictDetectionTest extends TestCase
                 'name' => 'Emergency response',
                 'description' => 'Immediate emergency response.',
                 'tier' => 1,
+                'applies_to' => 'facility',
                 'safety_score' => 5,
                 'mandated_score' => 5,
                 'time_sensitivity_score' => 5,
@@ -110,6 +113,7 @@ class BookingConflictDetectionTest extends TestCase
                 'name' => 'Health and welfare program',
                 'description' => 'Health and welfare program.',
                 'tier' => 2,
+                'applies_to' => 'facility',
                 'safety_score' => 4,
                 'mandated_score' => 2,
                 'time_sensitivity_score' => 2,
@@ -125,9 +129,9 @@ class BookingConflictDetectionTest extends TestCase
         DB::table('priority_categories')->insert([
             [
                 'id' => 4,
-                'slug' => 'vehicle-participant-transport',
-                'name' => 'Vehicle participant transport',
-                'description' => 'Vehicle-only transportation category.',
+                'slug' => 'vehicle-delegate-participant-transport',
+                'name' => 'Delegate / participant transport',
+                'description' => 'Transportation for delegates or participants attending an organized program.',
                 'tier' => 3,
                 'applies_to' => 'vehicle',
                 'created_at' => now(),
@@ -135,11 +139,238 @@ class BookingConflictDetectionTest extends TestCase
             ],
             [
                 'id' => 5,
-                'slug' => 'facility-community-program',
-                'name' => 'Facility community program',
-                'description' => 'Facility-only community program category.',
+                'slug' => 'official-event',
+                'name' => 'Official event',
+                'description' => 'An official LGU, barangay, or institutional event.',
                 'tier' => 3,
                 'applies_to' => 'facility',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+        ]);
+        DB::table('priority_categories')->insert([
+            [
+                'id' => 6,
+                'slug' => 'personal-other-vehicle-use',
+                'name' => 'Personal / other vehicle use',
+                'description' => 'Personal or other vehicle purpose.',
+                'tier' => 4,
+                'safety_score' => 0,
+                'mandated_score' => 0,
+                'time_sensitivity_score' => 1,
+                'people_affected_score' => 0,
+                'allows_document' => false,
+                'requires_document' => false,
+                'applies_to' => 'vehicle',
+                'is_active' => true,
+                'sort_order' => 24,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 7,
+                'slug' => 'emergency-response-transport',
+                'name' => 'Emergency response transport',
+                'description' => 'Emergency response vehicle transport.',
+                'tier' => 1,
+                'safety_score' => 5,
+                'mandated_score' => 5,
+                'time_sensitivity_score' => 5,
+                'people_affected_score' => 5,
+                'allows_document' => false,
+                'requires_document' => false,
+                'applies_to' => 'vehicle',
+                'is_active' => true,
+                'sort_order' => 20,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+        ]);
+        DB::table('priority_categories')->insert([
+            [
+                'id' => 8,
+                'slug' => 'emergency-safety-training',
+                'name' => 'Emergency/safety training',
+                'description' => 'Preparedness and safety training.',
+                'tier' => 1,
+                'applies_to' => 'facility',
+                'sort_order' => 2,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 9,
+                'slug' => 'gad-activity',
+                'name' => 'GAD activity',
+                'description' => 'A Gender and Development program or activity.',
+                'tier' => 2,
+                'applies_to' => 'facility',
+                'sort_order' => 3,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 10,
+                'slug' => 'government-mandated-activity',
+                'name' => 'Government/institutional mandated activity',
+                'description' => 'An activity required by an official directive.',
+                'tier' => 2,
+                'applies_to' => 'facility',
+                'sort_order' => 5,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 11,
+                'slug' => 'class-academic',
+                'name' => 'Class/academic',
+                'description' => 'A class, school, or academic activity.',
+                'tier' => 3,
+                'applies_to' => 'facility',
+                'sort_order' => 7,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 12,
+                'slug' => 'meeting-conference',
+                'name' => 'Meeting/conference',
+                'description' => 'An official meeting or conference.',
+                'tier' => 3,
+                'applies_to' => 'facility',
+                'sort_order' => 8,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 13,
+                'slug' => 'community-event',
+                'name' => 'Community event',
+                'description' => 'A community gathering or local activity.',
+                'tier' => 4,
+                'applies_to' => 'facility',
+                'sort_order' => 9,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 14,
+                'slug' => 'sports-recreation',
+                'name' => 'Sports/recreation',
+                'description' => 'A sports, recreation, or leisure activity.',
+                'tier' => 4,
+                'applies_to' => 'facility',
+                'sort_order' => 10,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 15,
+                'slug' => 'vehicle-emergency-medical-transport',
+                'name' => 'Emergency medical transport',
+                'description' => 'Urgent transport of patients or medical teams.',
+                'tier' => 1,
+                'applies_to' => 'vehicle',
+                'sort_order' => 12,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 16,
+                'slug' => 'vehicle-relief-goods-cargo-delivery',
+                'name' => 'Relief goods / cargo delivery',
+                'description' => 'Delivery of relief supplies or essential cargo.',
+                'tier' => 2,
+                'applies_to' => 'vehicle',
+                'sort_order' => 13,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 17,
+                'slug' => 'vehicle-official-government-travel',
+                'name' => 'Official government travel',
+                'description' => 'Official travel by government personnel.',
+                'tier' => 2,
+                'applies_to' => 'vehicle',
+                'sort_order' => 14,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 18,
+                'slug' => 'vehicle-school-academic-trip',
+                'name' => 'School or academic trip',
+                'description' => 'Transportation for an educational or academic trip.',
+                'tier' => 3,
+                'applies_to' => 'vehicle',
+                'sort_order' => 16,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 19,
+                'slug' => 'vehicle-cargo-hauling-non-emergency',
+                'name' => 'Cargo / hauling (non-emergency)',
+                'description' => 'Non-emergency movement of equipment, supplies, or cargo.',
+                'tier' => 3,
+                'applies_to' => 'vehicle',
+                'sort_order' => 17,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 20,
+                'slug' => 'vehicle-community-event-transport',
+                'name' => 'Community event transport',
+                'description' => 'Transportation for a community event.',
+                'tier' => 4,
+                'applies_to' => 'vehicle',
+                'sort_order' => 18,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 21,
+                'slug' => 'vehicle-sports-team-transport',
+                'name' => 'Sports team transport',
+                'description' => 'Transportation for athletes, coaches, or a team.',
+                'tier' => 4,
+                'applies_to' => 'vehicle',
+                'sort_order' => 19,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 22,
+                'slug' => 'gad-activity-transport',
+                'name' => 'GAD activity transport',
+                'description' => 'Vehicle transport for a Gender and Development activity.',
+                'tier' => 2,
+                'applies_to' => 'vehicle',
+                'sort_order' => 21,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 23,
+                'slug' => 'health-welfare-outreach-transport',
+                'name' => 'Health and welfare outreach transport',
+                'description' => 'Transport for health services or community welfare programs.',
+                'tier' => 2,
+                'applies_to' => 'vehicle',
+                'sort_order' => 22,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'id' => 24,
+                'slug' => 'official-event-transport',
+                'name' => 'Official event transport',
+                'description' => 'Vehicle use for an official municipal or institutional event.',
+                'tier' => 3,
+                'applies_to' => 'vehicle',
+                'sort_order' => 23,
                 'created_at' => now(),
                 'updated_at' => now(),
             ],
@@ -282,25 +513,64 @@ class BookingConflictDetectionTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_priority_category_endpoint_filters_by_resource_type_and_returns_all_without_a_filter(): void
+    public function test_priority_category_endpoint_returns_only_categories_for_the_requested_resource_type(): void
     {
-        $this->getJson('/api/priority-categories?resource_type=vehicle')
+        $facilityCategories = $this->getJson('/api/priority-categories?resource_type=facility')
             ->assertOk()
-            ->assertJsonCount(4)
-            ->assertJsonFragment(['slug' => 'vehicle-participant-transport'])
-            ->assertJsonMissing(['slug' => 'facility-community-program']);
-
-        $this->getJson('/api/priority-categories?resource_type=facility')
+            ->json();
+        $vehicleCategories = $this->getJson('/api/priority-categories?resource_type=vehicle')
             ->assertOk()
-            ->assertJsonCount(4)
-            ->assertJsonFragment(['slug' => 'facility-community-program'])
-            ->assertJsonMissing(['slug' => 'vehicle-participant-transport']);
+            ->json();
+        $facilitySlugs = array_column($facilityCategories, 'slug');
+        $vehicleSlugs = array_column($vehicleCategories, 'slug');
 
+        sort($facilitySlugs);
+        sort($vehicleSlugs);
+
+        $this->assertSame([
+            'class-academic',
+            'community-event',
+            'emergency-response',
+            'emergency-safety-training',
+            'gad-activity',
+            'government-mandated-activity',
+            'health-welfare-program',
+            'meeting-conference',
+            'official-event',
+            'personal-other',
+            'sports-recreation',
+        ], $facilitySlugs);
+        $this->assertSame([
+            'emergency-response-transport',
+            'gad-activity-transport',
+            'health-welfare-outreach-transport',
+            'official-event-transport',
+            'personal-other-vehicle-use',
+            'vehicle-cargo-hauling-non-emergency',
+            'vehicle-community-event-transport',
+            'vehicle-delegate-participant-transport',
+            'vehicle-emergency-medical-transport',
+            'vehicle-official-government-travel',
+            'vehicle-relief-goods-cargo-delivery',
+            'vehicle-school-academic-trip',
+            'vehicle-sports-team-transport',
+        ], $vehicleSlugs);
+        $this->assertSame(
+            ['facility'],
+            array_values(array_unique(array_column($facilityCategories, 'applies_to')))
+        );
+        $this->assertSame(
+            ['vehicle'],
+            array_values(array_unique(array_column($vehicleCategories, 'applies_to')))
+        );
+        $this->assertSame([], array_intersect($facilitySlugs, $vehicleSlugs));
+    }
+
+    public function test_categories_endpoint_returns_422_when_resource_type_is_missing(): void
+    {
         $this->getJson('/api/priority-categories')
-            ->assertOk()
-            ->assertJsonCount(5)
-            ->assertJsonFragment(['slug' => 'vehicle-participant-transport'])
-            ->assertJsonFragment(['slug' => 'facility-community-program']);
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['resource_type']);
     }
 
     public function test_vehicle_booking_accepts_a_vehicle_only_purpose_category(): void
@@ -324,7 +594,39 @@ class BookingConflictDetectionTest extends TestCase
         ]);
     }
 
-    public function test_facility_booking_rejects_a_vehicle_only_purpose_category(): void
+    public function test_each_resource_type_accepts_its_own_fallback_category(): void
+    {
+        $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '11:00'
+        ))
+            ->assertCreated()
+            ->assertJsonPath('priority_category_id', 1)
+            ->assertJsonPath('priority_score', 1);
+
+        $vehicle = Resource::create([
+            'name' => 'Fallback Transport Van',
+            'type' => 'vehicle',
+            'status' => 'available',
+        ]);
+        $vehiclePayload = $this->bookingPayload(
+            '2026-11-03',
+            '2026-11-03',
+            '08:00',
+            '11:00'
+        );
+        $vehiclePayload['resource_id'] = $vehicle->resource_id;
+        $vehiclePayload['priority_category_id'] = 6;
+
+        $this->postJson('/api/bookings', $vehiclePayload)
+            ->assertCreated()
+            ->assertJsonPath('priority_category_id', 6)
+            ->assertJsonPath('priority_score', 1);
+    }
+
+    public function test_facility_booking_returns_422_for_vehicle_only_category(): void
     {
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['priority_category_id'] = 4;
@@ -336,7 +638,7 @@ class BookingConflictDetectionTest extends TestCase
         $this->assertDatabaseCount('booking_request', 0);
     }
 
-    public function test_vehicle_booking_rejects_a_facility_only_purpose_category(): void
+    public function test_vehicle_booking_returns_422_for_facility_only_category(): void
     {
         $vehicle = Resource::create([
             'name' => 'Community Transport Van',
@@ -345,6 +647,28 @@ class BookingConflictDetectionTest extends TestCase
         ]);
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['resource_id'] = $vehicle->resource_id;
+        $payload['priority_category_id'] = 5;
+
+        $this->postJson('/api/bookings', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['priority_category_id']);
+
+        $this->assertDatabaseCount('booking_request', 0);
+    }
+
+    public function test_multi_vehicle_booking_returns_422_for_facility_category(): void
+    {
+        $vehicles = collect([
+            ['name' => 'First Transport Van'],
+            ['name' => 'Second Transport Van'],
+        ])->map(fn (array $attributes) => Resource::create([
+            ...$attributes,
+            'type' => 'vehicle',
+            'status' => 'available',
+        ]));
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['resource_id'] = $vehicles[0]->resource_id;
+        $payload['resource_ids'] = $vehicles->pluck('resource_id')->all();
         $payload['priority_category_id'] = 5;
 
         $this->postJson('/api/bookings', $payload)
@@ -406,6 +730,115 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonPath('confirmed', 0)
             ->assertJsonPath('rejected', 1)
             ->assertJsonPath('total', 2);
+    }
+
+    public function test_legacy_vehicle_bookings_with_facility_categories_still_load(): void
+    {
+        $vehicle = Resource::create([
+            'name' => 'Legacy Category Van',
+            'type' => 'vehicle',
+            'status' => 'available',
+        ]);
+        $bookingId = DB::table('booking_request')->insertGetId([
+            'user_id' => $this->user->user_id,
+            'resource_id' => $vehicle->resource_id,
+            'priority_category_id' => 1,
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'status' => 'pending',
+        ]);
+
+        $this->getJson('/api/bookings')
+            ->assertOk()
+            ->assertJsonPath('0.id', $bookingId)
+            ->assertJsonPath('0.resource_type', 'vehicle')
+            ->assertJsonPath('0.priority_category.id', 1)
+            ->assertJsonPath('0.priority_category.name', 'Personal/other');
+    }
+
+    public function test_priority_audit_fallback_uses_the_booking_resource_type(): void
+    {
+        $facilityBooking = $this->createBooking(
+            'pending',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '11:00'
+        );
+        $facilityBooking->priority_document_status = 'not_required';
+        $vehicle = Resource::create([
+            'name' => 'Audit Transport Van',
+            'type' => 'vehicle',
+            'status' => 'available',
+        ]);
+        $vehicleBooking = BookingRequest::create([
+            'user_id' => $this->user->user_id,
+            'resource_id' => $vehicle->resource_id,
+            'full_name' => 'Existing Requester',
+            'purpose' => 'Vehicle request',
+            'start_date' => '2026-11-03',
+            'end_date' => '2026-11-03',
+            'start_time' => '08:00',
+            'end_time' => '11:00',
+            'status' => 'pending',
+            'priority_document_status' => 'not_required',
+        ]);
+        $priorityService = app(BookingPriorityService::class);
+
+        $facilityAudit = $priorityService->recordDecision($facilityBooking, 'test_fallback');
+        $vehicleAudit = $priorityService->recordDecision($vehicleBooking, 'test_fallback');
+
+        $this->assertSame(1, $facilityAudit->priority_category_id);
+        $this->assertSame(6, $vehicleAudit->priority_category_id);
+    }
+
+    public function test_emergency_expiry_includes_facility_and_vehicle_categories(): void
+    {
+        $dueAt = Carbon::now('Asia/Manila')->subHour();
+        $facilityBooking = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '11:00'
+        );
+        $facilityBooking->update([
+            'priority_category_id' => 2,
+            'priority_document_status' => 'pending',
+            'priority_document_due_at' => $dueAt,
+        ]);
+
+        $vehicle = Resource::create([
+            'name' => 'Emergency Response Van',
+            'type' => 'vehicle',
+            'status' => 'available',
+        ]);
+        $vehicleBooking = BookingRequest::create([
+            'user_id' => $this->user->user_id,
+            'resource_id' => $vehicle->resource_id,
+            'full_name' => 'Existing Requester',
+            'purpose' => 'Emergency transport',
+            'priority_category_id' => 7,
+            'priority_document_status' => 'pending',
+            'priority_document_due_at' => $dueAt,
+            'start_date' => '2026-11-03',
+            'end_date' => '2026-11-03',
+            'start_time' => '08:00',
+            'end_time' => '11:00',
+            'status' => 'confirmed',
+        ]);
+
+        $this->artisan('bookings:expire-emergency-priority-documents')
+            ->assertSuccessful();
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $facilityBooking->booking_id,
+            'priority_document_status' => 'overdue',
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $vehicleBooking->booking_id,
+            'priority_document_status' => 'overdue',
+        ]);
     }
 
     public function test_booking_endpoints_serialize_vehicle_images(): void
@@ -872,6 +1305,7 @@ class BookingConflictDetectionTest extends TestCase
         ]);
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['resource_id'] = $vehicle->resource_id;
+        $payload['priority_category_id'] = 6;
 
         $this->postJson('/api/bookings', $payload)
             ->assertCreated()
@@ -903,6 +1337,7 @@ class BookingConflictDetectionTest extends TestCase
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['resource_id'] = $navara->resource_id;
         $payload['resource_ids'] = [$navara->resource_id, $van->resource_id];
+        $payload['priority_category_id'] = 6;
 
         $response = $this->postJson('/api/bookings', $payload)
             ->assertCreated()
@@ -1014,6 +1449,7 @@ class BookingConflictDetectionTest extends TestCase
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['resource_id'] = $navara->resource_id;
         $payload['resource_ids'] = [$navara->resource_id, $van->resource_id];
+        $payload['priority_category_id'] = 6;
 
         $this->postJson('/api/bookings', $payload)
             ->assertStatus(409)

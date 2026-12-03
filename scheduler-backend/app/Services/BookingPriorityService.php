@@ -17,6 +17,11 @@ class BookingPriorityService
 
     private const UNVERIFIED_FLAG_DAYS = 90;
 
+    private const FALLBACK_CATEGORY_SLUGS = [
+        'facility' => 'personal-other',
+        'vehicle' => 'personal-other-vehicle-use',
+    ];
+
     public function scoreFor(PriorityCategory $category): int
     {
         return $category->weight;
@@ -28,10 +33,9 @@ class BookingPriorityService
         ?User $actor = null,
         array $details = [],
     ): BookingPriorityAudit {
-        $booking->loadMissing('priorityCategory');
-        $category = $booking->priorityCategory ?? PriorityCategory::query()
-            ->where('slug', 'personal-other')
-            ->firstOrFail();
+        $booking->loadMissing(['priorityCategory', 'resource', 'vehicles']);
+        $category = $booking->priorityCategory
+            ?? $this->fallbackCategoryForType($this->resourceTypeForBooking($booking));
 
         return BookingPriorityAudit::create([
             'booking_id' => $booking->booking_id,
@@ -121,9 +125,11 @@ class BookingPriorityService
             'clear_reason' => $reason,
         ]);
 
-        $category = PriorityCategory::query()
-            ->where('slug', 'personal-other')
-            ->firstOrFail();
+        $category = BookingPriorityAudit::query()
+            ->where('user_id', $flag->user_id)
+            ->latest('id')
+            ->first()
+            ?->category ?? $this->fallbackCategoryForType('facility');
 
         BookingPriorityAudit::create([
             'booking_id' => null,
@@ -138,6 +144,25 @@ class BookingPriorityService
             ],
             'created_at' => now(),
         ]);
+    }
+
+    private function fallbackCategoryForType(string $resourceType): PriorityCategory
+    {
+        $slug = self::FALLBACK_CATEGORY_SLUGS[$resourceType]
+            ?? throw new \InvalidArgumentException("Unsupported resource type: {$resourceType}");
+
+        return PriorityCategory::query()
+            ->where('applies_to', $resourceType)
+            ->where('slug', $slug)
+            ->firstOrFail();
+    }
+
+    private function resourceTypeForBooking(BookingRequest $booking): string
+    {
+        return $booking->vehicles->isNotEmpty()
+            || strtolower((string) $booking->resource?->type) === 'vehicle'
+                ? 'vehicle'
+                : 'facility';
     }
 
     public function recalculateCategory(PriorityCategory $category): void
