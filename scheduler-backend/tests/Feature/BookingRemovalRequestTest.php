@@ -216,6 +216,22 @@ class BookingRemovalRequestTest extends TestCase
             ->assertJsonPath('0.booking_id', $booking->booking_id);
     }
 
+    public function test_repeated_delete_of_a_trashed_booking_returns_200_without_duplicate_activity_log(): void
+    {
+        $booking = $this->createBooking($this->staff, 'rejected');
+        Sanctum::actingAs($this->createUser('admin', 'Poblacion'));
+        $url = "/api/bookings/{$booking->booking_id}";
+
+        $this->deleteJson($url)->assertOk();
+
+        $this->deleteJson($url)
+            ->assertOk()
+            ->assertJsonPath('message', 'Booking already in the Trash Bin.');
+
+        $this->assertNotNull($booking->fresh()->deleted_at);
+        $this->assertDatabaseCount('activity_logs', 1);
+    }
+
     public function test_barangay_admin_cannot_directly_remove_a_pending_booking_from_another_barangay(): void
     {
         $otherStaff = $this->createUser('staff', 'Bunga');

@@ -1209,7 +1209,7 @@ class BookingController extends Controller
                 return response()->json(['message' => 'Unauthenticated.'], 401);
             }
 
-            $booking = BookingRequest::find($id);
+            $booking = BookingRequest::withTrashed()->find($id);
             if (! $booking) {
                 return response()->json([
                     'message' => 'Booking already deleted or not found.',
@@ -1228,6 +1228,12 @@ class BookingController extends Controller
                 if ($booking->user?->barangay !== $user->barangay) {
                     return response()->json(['message' => 'You can only remove pending or confirmed bookings from your barangay.'], 403);
                 }
+            }
+
+            if ($booking->trashed()) {
+                return response()->json([
+                    'message' => 'Booking already in the Trash Bin.',
+                ]);
             }
 
             $booking->loadMissing('vehicles');
