@@ -60,6 +60,11 @@ const VEHICLE_FILTER_OPTIONS = [
 export default function Overview() {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === "admin";
+  const bookingActionLabel = ["admin", "barangay_admin", "staff"].includes(
+    user?.role,
+  )
+    ? "Book"
+    : "Request Booking";
   const navigate = useNavigate();
 
   // Cached data hooks — data persists across page switches
@@ -666,9 +671,7 @@ export default function Overview() {
                             {item.is_maintenance ||
                             item.status === "maintenance"
                               ? "Under Maintenance"
-                              : isSuperAdmin
-                                ? "Book"
-                                : "Request Booking"}
+                              : bookingActionLabel}
                           </button>
                         </div>
                       </div>
@@ -810,9 +813,7 @@ export default function Overview() {
                             {item.is_maintenance ||
                             item.status === "maintenance"
                               ? "Under Maintenance"
-                              : isSuperAdmin
-                                ? "Book"
-                                : "Request Booking"}
+                              : bookingActionLabel}
                           </button>
                         </div>
                       </div>

@@ -109,6 +109,9 @@ export default function Resources() {
   const toast = useToast();
   const isAdmin = user?.role === "admin" || user?.role === "superadmin";
   const isSuperAdmin = user?.role === "admin";
+  const bookingActionLabel = ["barangay_admin", "staff"].includes(user?.role)
+    ? "Book"
+    : "Request Booking";
 
   // Cached data hook — data persists across page switches
   const {
@@ -747,7 +750,7 @@ export default function Resources() {
             <button
               onClick={() => handleOpenRequestModal(item)}
               className="w-full py-2 px-3 text-xs font-semibold rounded-lg border border-blue-600 text-blue-700 hover:bg-blue-600 hover:text-white flex items-center justify-center gap-1 mt-auto transition-colors duration-150">
-              <Calendar size={12} /> Request Booking
+              <Calendar size={12} /> {bookingActionLabel}
             </button>
           ) : null}
         </div>
