@@ -26,6 +26,11 @@ use Illuminate\Validation\ValidationException;
 
 class BookingController extends Controller
 {
+    private const FALLBACK_CATEGORY_SLUGS = [
+        'facility' => 'personal-other',
+        'vehicle' => 'personal-other-vehicle',
+    ];
+
     /*
     |--------------------------------------------------------------------------
     | Dashboard Statistics
@@ -90,11 +95,23 @@ class BookingController extends Controller
             $bookings = $query
                 ->latest('booking_id')
                 ->get();
+            $fallbackCategories = PriorityCategory::query()
+                ->whereIn('slug', array_values(self::FALLBACK_CATEGORY_SLUGS))
+                ->get()
+                ->keyBy('applies_to');
 
-            $formatted = $bookings->map(function ($b) use ($user) {
+            $formatted = $bookings->map(function ($b) use ($user, $fallbackCategories) {
                 $ownerName = $b->user?->full_name;
                 $displayName = $b->full_name ?: ($ownerName ?: '—');
                 $vehicles = $this->formatVehicles($b);
+                $resourceType = $b->vehicles->isNotEmpty()
+                    || strtolower((string) $b->resource?->type) === 'vehicle'
+                        ? 'vehicle'
+                        : 'facility';
+                $priorityCategory = $b->priorityCategory;
+                if (! $priorityCategory || $priorityCategory->applies_to !== $resourceType) {
+                    $priorityCategory = $fallbackCategories->get($resourceType);
+                }
 
                 $formatted = [
                     'id' => $b->booking_id,
@@ -122,11 +139,11 @@ class BookingController extends Controller
                     'where_do_you_live' => $b->address ?? 'N/A',
                     'address' => $b->address ?? 'N/A',
                     'destination' => $b->destination,
-                    'purpose' => $b->priorityCategory?->name ?? $b->purpose ?? 'No purpose provided',
-                    'purpose_category' => $b->priorityCategory?->name,
-                    'priority_category' => $b->priorityCategory ? [
-                        'id' => $b->priorityCategory->id,
-                        'name' => $b->priorityCategory->name,
+                    'purpose' => $priorityCategory?->name ?? $b->purpose ?? 'No purpose provided',
+                    'purpose_category' => $priorityCategory?->name,
+                    'priority_category' => $priorityCategory ? [
+                        'id' => $priorityCategory->id,
+                        'name' => $priorityCategory->name,
                     ] : null,
                     'activity_title' => $b->activity_title,
                     'start_date' => Carbon::parse($b->start_date)->toDateString(),

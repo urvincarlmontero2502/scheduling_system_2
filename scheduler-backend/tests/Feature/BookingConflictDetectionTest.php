@@ -370,6 +370,11 @@ class BookingConflictDetectionTest extends TestCase
                 'time_sensitivity_score' => 4,
                 'people_affected_score' => 5,
             ]);
+        $vehicleFallbackMigration = require database_path(
+            'migrations/2026_12_04_104500_add_vehicle_personal_other_priority_category.php'
+        );
+        $vehicleFallbackMigration->up();
+
         Schema::create('resources', function (Blueprint $table) {
             $table->id('resource_id');
             $table->string('name');
@@ -526,7 +531,7 @@ class BookingConflictDetectionTest extends TestCase
         }
 
         $this->assertCount(11, $facilityCategories);
-        $this->assertCount(13, $vehicleCategories);
+        $this->assertCount(14, $vehicleCategories);
         $this->assertSame([
             'class-academic',
             'community-event',
@@ -545,6 +550,7 @@ class BookingConflictDetectionTest extends TestCase
             'gad-activity-transport',
             'health-welfare-outreach-transport',
             'official-event-transport',
+            'personal-other-vehicle',
             'personal-other-vehicle-use',
             'vehicle-cargo-hauling-non-emergency',
             'vehicle-community-event-transport',
@@ -565,11 +571,16 @@ class BookingConflictDetectionTest extends TestCase
             'Health and welfare outreach transport',
             'Official event transport',
             'Official government travel',
+            'Personal / other vehicle use',
             'Relief goods / cargo delivery',
             'School or academic trip',
             'Sports team transport',
             'Personal / other vehicle use',
         ], $vehicleNames);
+        $this->assertSame(
+            'personal-other-vehicle',
+            $vehicleCategories[array_key_last($vehicleCategories)]['slug']
+        );
         $this->assertSame(
             ['facility'],
             array_values(array_unique(array_column($facilityCategories, 'applies_to')))
@@ -589,6 +600,58 @@ class BookingConflictDetectionTest extends TestCase
         $this->assertSame([], array_intersect($facilitySlugs, $vehicleSlugs));
     }
 
+    public function test_vehicle_fallback_migration_is_idempotent_and_preserves_existing_categories(): void
+    {
+        $existingCategories = DB::table('priority_categories')
+            ->where('slug', '!=', 'personal-other-vehicle')
+            ->orderBy('id')
+            ->get()
+            ->map(fn (object $category): array => (array) $category)
+            ->all();
+        $maximumVehicleSortOrder = (int) DB::table('priority_categories')
+            ->where('applies_to', 'vehicle')
+            ->where('slug', '!=', 'personal-other-vehicle')
+            ->max('sort_order');
+        DB::table('priority_categories')
+            ->where('slug', 'personal-other-vehicle')
+            ->delete();
+
+        $migration = require database_path(
+            'migrations/2026_12_04_104500_add_vehicle_personal_other_priority_category.php'
+        );
+        $migration->up();
+        $migration->up();
+
+        $vehicleFallback = DB::table('priority_categories')
+            ->where('slug', 'personal-other-vehicle')
+            ->first();
+        $this->assertNotNull($vehicleFallback);
+        $this->assertSame('Personal / other vehicle use', $vehicleFallback->name);
+        $this->assertSame('vehicle', $vehicleFallback->applies_to);
+        $this->assertSame(4, (int) $vehicleFallback->tier);
+        $this->assertSame(1, (int) $vehicleFallback->is_active);
+        $this->assertSame($maximumVehicleSortOrder + 1, (int) $vehicleFallback->sort_order);
+        $this->assertSame(
+            'Any vehicle or equipment use that does not fit another category.',
+            $vehicleFallback->description
+        );
+        $this->assertSame(0, (int) $vehicleFallback->safety_score);
+        $this->assertSame(0, (int) $vehicleFallback->mandated_score);
+        $this->assertSame(0, (int) $vehicleFallback->time_sensitivity_score);
+        $this->assertSame(0, (int) $vehicleFallback->people_affected_score);
+        $currentExistingCategories = DB::table('priority_categories')
+            ->where('slug', '!=', 'personal-other-vehicle')
+            ->orderBy('id')
+            ->get()
+            ->map(fn (object $category): array => (array) $category)
+            ->all();
+        $this->assertSame($existingCategories, $currentExistingCategories);
+        $this->assertSame(25, DB::table('priority_categories')->count());
+        $this->assertFalse(
+            Schema::hasIndex('priority_categories', 'priority_categories_name_unique', 'unique')
+        );
+    }
+
     public function test_vehicle_category_backfill_is_idempotent_and_restores_emergency_response_to_facility(): void
     {
         $backfilledSlugs = [
@@ -597,6 +660,7 @@ class BookingConflictDetectionTest extends TestCase
             'health-welfare-outreach-transport',
             'official-event-transport',
             'personal-other-vehicle-use',
+            'personal-other-vehicle',
         ];
         $expectedScores = [
             'emergency-response-transport' => [
@@ -695,9 +759,9 @@ class BookingConflictDetectionTest extends TestCase
         $resourceTypes = array_column($categories, 'applies_to');
         sort($resourceTypes);
 
-        $this->assertCount(24, $categories);
+        $this->assertCount(25, $categories);
         $this->assertSame(
-            array_merge(array_fill(0, 11, 'facility'), array_fill(0, 13, 'vehicle')),
+            array_merge(array_fill(0, 11, 'facility'), array_fill(0, 14, 'vehicle')),
             $resourceTypes
         );
 
@@ -842,12 +906,15 @@ class BookingConflictDetectionTest extends TestCase
             'action' => 'priority_category.bulk_updated',
         ]);
 
+        $vehicleFallbackId = (int) DB::table('priority_categories')
+            ->where('slug', 'personal-other-vehicle')
+            ->value('id');
         $this->putJson('/api/admin/priority-categories', [
-            'categories' => [['id' => 6, 'tier' => 3]],
+            'categories' => [['id' => $vehicleFallbackId, 'tier' => 3]],
         ])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['categories']);
-        $this->assertDatabaseHas('priority_categories', ['id' => 6, 'tier' => 4]);
+        $this->assertDatabaseHas('priority_categories', ['id' => $vehicleFallbackId, 'tier' => 4]);
     }
 
     public function test_single_category_tier_update_remains_available_to_super_admins(): void
@@ -984,11 +1051,11 @@ class BookingConflictDetectionTest extends TestCase
             '11:00'
         );
         $vehiclePayload['resource_id'] = $vehicle->resource_id;
-        $vehiclePayload['priority_category_id'] = 6;
+        $vehiclePayload['priority_category_id'] = $this->vehicleFallbackId();
 
         $this->postJson('/api/bookings', $vehiclePayload)
             ->assertCreated()
-            ->assertJsonPath('priority_category_id', 6)
+            ->assertJsonPath('priority_category_id', $this->vehicleFallbackId())
             ->assertJsonMissingPath('priority_tier')
             ->assertJsonMissingPath('priority_score');
     }
@@ -1099,7 +1166,7 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonPath('total', 2);
     }
 
-    public function test_legacy_vehicle_bookings_with_facility_categories_still_load(): void
+    public function test_legacy_vehicle_bookings_use_the_vehicle_fallback_for_display(): void
     {
         $vehicle = Resource::create([
             'name' => 'Legacy Category Van',
@@ -1119,8 +1186,12 @@ class BookingConflictDetectionTest extends TestCase
             ->assertOk()
             ->assertJsonPath('0.id', $bookingId)
             ->assertJsonPath('0.resource_type', 'vehicle')
-            ->assertJsonPath('0.priority_category.id', 1)
-            ->assertJsonPath('0.priority_category.name', 'Personal/other');
+            ->assertJsonPath('0.priority_category.id', $this->vehicleFallbackId())
+            ->assertJsonPath('0.priority_category.name', 'Personal / other vehicle use');
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $bookingId,
+            'priority_category_id' => 1,
+        ]);
     }
 
     public function test_priority_audit_fallback_uses_the_booking_resource_type(): void
@@ -1140,6 +1211,7 @@ class BookingConflictDetectionTest extends TestCase
         $vehicleBooking = BookingRequest::create([
             'user_id' => $this->user->user_id,
             'resource_id' => $vehicle->resource_id,
+            'priority_category_id' => 1,
             'full_name' => 'Existing Requester',
             'purpose' => 'Vehicle request',
             'start_date' => '2026-11-03',
@@ -1154,7 +1226,7 @@ class BookingConflictDetectionTest extends TestCase
         $vehicleAudit = $priorityService->recordDecision($vehicleBooking, 'test_fallback');
 
         $this->assertSame(1, $facilityAudit->priority_category_id);
-        $this->assertSame(6, $vehicleAudit->priority_category_id);
+        $this->assertSame($this->vehicleFallbackId(), $vehicleAudit->priority_category_id);
     }
 
     public function test_booking_endpoints_serialize_vehicle_images(): void
@@ -1619,7 +1691,7 @@ class BookingConflictDetectionTest extends TestCase
         ]);
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['resource_id'] = $vehicle->resource_id;
-        $payload['priority_category_id'] = 6;
+        $payload['priority_category_id'] = $this->vehicleFallbackId();
 
         $this->postJson('/api/bookings', $payload)
             ->assertCreated()
@@ -1651,7 +1723,7 @@ class BookingConflictDetectionTest extends TestCase
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['resource_id'] = $navara->resource_id;
         $payload['resource_ids'] = [$navara->resource_id, $van->resource_id];
-        $payload['priority_category_id'] = 6;
+        $payload['priority_category_id'] = $this->vehicleFallbackId();
 
         $response = $this->postJson('/api/bookings', $payload)
             ->assertCreated()
@@ -1763,7 +1835,7 @@ class BookingConflictDetectionTest extends TestCase
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['resource_id'] = $navara->resource_id;
         $payload['resource_ids'] = [$navara->resource_id, $van->resource_id];
-        $payload['priority_category_id'] = 6;
+        $payload['priority_category_id'] = $this->vehicleFallbackId();
 
         $this->postJson('/api/bookings', $payload)
             ->assertStatus(409)
@@ -2263,6 +2335,13 @@ class BookingConflictDetectionTest extends TestCase
             '12:30',
             '13:30'
         ))->assertCreated();
+    }
+
+    private function vehicleFallbackId(): int
+    {
+        return (int) DB::table('priority_categories')
+            ->where('slug', 'personal-other-vehicle')
+            ->value('id');
     }
 
     private function createBooking(

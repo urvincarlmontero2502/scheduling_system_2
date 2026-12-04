@@ -14,7 +14,7 @@ class BookingPriorityService
 {
     private const FALLBACK_CATEGORY_SLUGS = [
         'facility' => 'personal-other',
-        'vehicle' => 'personal-other-vehicle-use',
+        'vehicle' => 'personal-other-vehicle',
     ];
 
     public function recordDecision(
@@ -24,8 +24,11 @@ class BookingPriorityService
         array $details = [],
     ): BookingPriorityAudit {
         $booking->loadMissing(['priorityCategory', 'resource', 'vehicles']);
-        $category = $booking->priorityCategory
-            ?? $this->fallbackCategoryForType($this->resourceTypeForBooking($booking));
+        $resourceType = $this->resourceTypeForBooking($booking);
+        $category = $booking->priorityCategory;
+        if (! $category || $category->applies_to !== $resourceType) {
+            $category = $this->fallbackCategoryForType($resourceType);
+        }
 
         return BookingPriorityAudit::create([
             'booking_id' => $booking->booking_id,

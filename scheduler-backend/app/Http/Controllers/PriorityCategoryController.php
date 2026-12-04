@@ -13,7 +13,7 @@ class PriorityCategoryController extends Controller
 {
     private const FALLBACK_CATEGORIES = [
         'facility' => 'personal-other',
-        'vehicle' => 'personal-other-vehicle-use',
+        'vehicle' => 'personal-other-vehicle',
     ];
 
     public function index(Request $request): JsonResponse
