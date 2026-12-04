@@ -309,6 +309,46 @@ class SpecialEventMoveTest extends TestCase
             ->assertJsonPath('items.0.proposed.date_adjusted', true);
     }
 
+    public function test_preview_does_not_fail_when_blocked_period_table_is_not_available(): void
+    {
+        $templateId = $this->createTemplate(10);
+        $this->createSpecialEventBooking('2027-08-10', 1, $templateId);
+        Schema::dropIfExists('resource_blocked_periods');
+
+        $this->postJson('/api/admin/special-events/move/preview', $this->movePayload($templateId))
+            ->assertOk()
+            ->assertJsonPath('summary.total', 1);
+    }
+
+    public function test_preview_handles_many_reservations_moved_to_another_month(): void
+    {
+        $templateId = $this->createTemplate(...range(1, 31));
+        for ($day = 1; $day <= 15; $day++) {
+            $this->createSpecialEventBooking(
+                sprintf('2027-08-%02d', $day),
+                1,
+                $templateId,
+            );
+        }
+
+        $this->postJson('/api/admin/special-events/move/preview', [
+            'source_year' => 2027,
+            'source_month' => 8,
+            'target_year' => 2027,
+            'target_month' => 12,
+            'template_ids' => [$templateId],
+            'dates' => array_map(
+                fn (int $day): string => sprintf('2027-08-%02d', $day),
+                range(1, 15),
+            ),
+        ])
+            ->assertOk()
+            ->assertJsonCount(15, 'items')
+            ->assertJsonPath('summary.total', 15)
+            ->assertJsonPath('source_label', 'August 2027')
+            ->assertJsonPath('target_label', 'December 2027');
+    }
+
     public function test_target_month_must_differ_from_source_and_cannot_be_in_the_past(): void
     {
         $templateId = $this->createTemplate(10);

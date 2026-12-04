@@ -11,6 +11,7 @@ use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -278,12 +279,11 @@ class SpecialEventMoveService
             ->unique()
             ->values()
             ->all();
-        $blockedPeriods = ResourceBlockedPeriod::query()
-            ->whereIn('resource_id', $candidateResourceIds)
-            ->whereDate('start_date', '<=', $targetEnd->toDateString())
-            ->whereDate('end_date', '>=', $targetStart->toDateString())
-            ->get(['resource_id', 'start_date', 'end_date'])
-            ->groupBy('resource_id');
+        $blockedPeriods = $this->blockedPeriodsForPreview(
+            $candidateResourceIds,
+            $targetStart,
+            $targetEnd,
+        );
 
         $placements = [];
         foreach ($bookings as $booking) {
@@ -658,12 +658,28 @@ class SpecialEventMoveService
      */
     private function blockedPeriodsFor(array $resourceIds, Carbon $targetStart, Carbon $targetEnd): Collection
     {
+        if (! Schema::hasTable('resource_blocked_periods')) {
+            return collect();
+        }
+
         return ResourceBlockedPeriod::query()
             ->whereIn('resource_id', $resourceIds)
             ->whereDate('start_date', '<=', $targetEnd->toDateString())
             ->whereDate('end_date', '>=', $targetStart->toDateString())
             ->get(['resource_id', 'start_date', 'end_date'])
             ->groupBy('resource_id');
+    }
+
+    /**
+     * @param  array<int>  $resourceIds
+     * @return Collection<int, Collection<int, ResourceBlockedPeriod>>
+     */
+    private function blockedPeriodsForPreview(
+        array $resourceIds,
+        Carbon $targetStart,
+        Carbon $targetEnd,
+    ): Collection {
+        return $this->blockedPeriodsFor($resourceIds, $targetStart, $targetEnd);
     }
 
     /**
