@@ -20,9 +20,13 @@ class PriorityCategoryController extends Controller
         $query = PriorityCategory::query()
             ->where('is_active', true)
             ->where('applies_to', $validated['resource_type']);
+        $fallbackSlug = $validated['resource_type'] === 'vehicle'
+            ? 'personal-other-vehicle-use'
+            : 'personal-other';
 
         return response()->json(
             $query
+                ->orderByRaw('CASE WHEN slug = ? THEN 1 ELSE 0 END', [$fallbackSlug])
                 ->orderBy('name')
                 ->get([
                     'id',
