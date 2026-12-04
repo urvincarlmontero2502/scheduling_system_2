@@ -20,7 +20,6 @@ import {
   FileText,
   ShieldCheck,
   ChevronDown,
-  Zap,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import * as api from "../api/endpoints";
@@ -82,12 +81,6 @@ const NAV_GROUPS = [
         to: "/system-settings",
         label: "System Settings",
         icon: Settings,
-        roles: ["admin"],
-      },
-      {
-        to: "/priority-events",
-        label: "Priority Events",
-        icon: Zap,
         roles: ["admin"],
       },
     ],
@@ -687,8 +680,6 @@ export default function DashboardLayout() {
                 "Activity Logs"}
               {location.pathname.startsWith("/system-settings") &&
                 "System Settings"}
-              {location.pathname.startsWith("/priority-events") &&
-                "Priority Events"}
               {location.pathname.startsWith("/reports") && "Resource Reports"}
               {location.pathname.startsWith("/trash") && "Trash Bin"}
               {location.pathname === "/" && "Dashboard Overview"}
@@ -714,8 +705,6 @@ export default function DashboardLayout() {
                   : "Review system activity from the past year")}
               {location.pathname.startsWith("/system-settings") &&
                 "Manage booking reminders and purpose category priorities"}
-              {location.pathname.startsWith("/priority-events") &&
-                "Plan, apply, and undo resource relocations for priority activities"}
               {location.pathname.startsWith("/reports") &&
                 "Booking activity, resource utilization, and assessed estimates in one place."}
               {location.pathname.startsWith("/trash") &&

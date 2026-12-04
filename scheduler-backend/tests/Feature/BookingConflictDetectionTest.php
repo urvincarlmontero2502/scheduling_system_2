@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Mail\BookingApproved;
+use App\Mail\BookingPriorityEventUpdate;
 use App\Mail\BookingRejected;
 use App\Models\BookingRequest;
 use App\Models\Resource;
@@ -11,6 +12,7 @@ use App\Models\User;
 use App\Services\BookingDecisionService;
 use App\Services\BookingPriorityService;
 use App\Services\BookingStatementOfAccount;
+use App\Services\SpecialEventReservationSeeder;
 use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\UploadedFile;
@@ -35,6 +37,9 @@ class BookingConflictDetectionTest extends TestCase
 
         Schema::dropIfExists('booking_vehicles');
         Schema::dropIfExists('booking_priority_audits');
+        Schema::dropIfExists('special_event_moves');
+        Schema::dropIfExists('special_event_templates');
+        Schema::dropIfExists('priority_event_batches');
         Schema::dropIfExists('booking_request');
         Schema::dropIfExists('priority_categories');
         Schema::dropIfExists('resource_blocked_periods');
@@ -424,15 +429,20 @@ class BookingConflictDetectionTest extends TestCase
             $table->unsignedInteger('attendees')->nullable();
             $table->string('priority')->nullable();
             $table->boolean('is_special_event')->default(false);
+            $table->unsignedBigInteger('special_event_template_id')->nullable();
             $table->unsignedBigInteger('priority_category_id')->nullable();
             $table->string('activity_title')->nullable();
             $table->unsignedTinyInteger('priority_score')->default(1);
             $table->unsignedTinyInteger('priority_tier')->default(4);
             $table->string('priority_decision', 48)->default('regular_priority');
+            $table->uuid('priority_event_batch_id')->nullable();
             $table->timestamp('created_at')->useCurrent();
+            $table->timestamp('updated_at')->nullable();
             $table->timestamp('decision_at')->nullable();
             $table->text('cancellation_reason')->nullable();
             $table->json('resolution_suggestions')->nullable();
+            $table->timestamp('reminder_sent_at')->nullable();
+            $table->timestamp('reminder_sms_sent_at')->nullable();
             $table->timestamp('deleted_at')->nullable();
         });
         Schema::create('system_settings', function (Blueprint $table) {
@@ -490,6 +500,44 @@ class BookingConflictDetectionTest extends TestCase
             $table->text('description');
             $table->json('properties')->nullable();
             $table->timestamp('created_at');
+        });
+        Schema::create('priority_event_batches', function (Blueprint $table) {
+            $table->uuid('batch_id')->primary();
+            $table->unsignedBigInteger('created_by')->nullable();
+            $table->string('reason', 500);
+            $table->string('mode', 16);
+            $table->json('resource_ids');
+            $table->date('start_date');
+            $table->date('end_date');
+            $table->time('start_time');
+            $table->time('end_time');
+            $table->string('status', 20)->default('applied');
+            $table->json('moves');
+            $table->timestamps();
+        });
+        Schema::create('special_event_templates', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->unsignedSmallInteger('start_year');
+            $table->unsignedTinyInteger('start_month');
+            $table->unsignedTinyInteger('start_day');
+            $table->unsignedTinyInteger('end_month');
+            $table->unsignedTinyInteger('end_day');
+            $table->json('resource_ids');
+            $table->timestamps();
+            $table->timestamp('deleted_at')->nullable();
+        });
+        Schema::create('special_event_moves', function (Blueprint $table) {
+            $table->id();
+            $table->uuid('batch_id');
+            $table->unsignedBigInteger('booking_id');
+            $table->unsignedBigInteger('template_id')->nullable();
+            $table->unsignedBigInteger('original_resource_id');
+            $table->date('original_date');
+            $table->unsignedBigInteger('new_resource_id');
+            $table->date('new_date');
+            $table->unsignedBigInteger('moved_by')->nullable();
+            $table->timestamps();
         });
 
         $this->user = User::create([
@@ -803,7 +851,8 @@ class BookingConflictDetectionTest extends TestCase
 
     public function test_admin_bulk_priority_category_update_changes_tiers_and_preserves_booking_snapshots(): void
     {
-        Sanctum::actingAs($this->createAdmin());
+        $admin = $this->createAdmin();
+        Sanctum::actingAs($admin);
         $booking = $this->createBooking(
             'pending',
             '2026-11-02',
@@ -1664,6 +1713,672 @@ class BookingConflictDetectionTest extends TestCase
             'status' => 'confirmed',
         ]);
         $this->assertDatabaseCount('booking_request', 1);
+    }
+
+    public function test_super_admin_receives_ranked_reallocation_candidates_for_special_event_conflicts(): void
+    {
+        $alternateResource = Resource::create([
+            'name' => 'Alternate Conference Room',
+            'type' => 'facility',
+            'status' => 'available',
+        ]);
+        $this->resource->update([
+            'buffer_minutes' => 1440,
+            'operating_hours' => ['monday' => ['open' => '08:00', 'close' => '18:00']],
+        ]);
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '07:00',
+            '17:00',
+        );
+        $specialEvent->update([
+            'is_special_event' => true,
+            'activity_title' => 'Community Festival',
+        ]);
+        $admin = $this->createAdmin();
+        Sanctum::actingAs($admin);
+
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
+        $payload['special_event_override_reason'] = 'Urgent public safety briefing';
+        $response = $this->postJson('/api/bookings', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'needs_reallocation')
+            ->assertJsonPath('needs_reallocation', true)
+            ->assertJsonPath('can_proceed', true)
+            ->assertJsonPath('affected_special_events.0.booking_id', $specialEvent->booking_id)
+            ->assertJsonPath('affected_special_events.0.name', 'Community Festival')
+            ->assertJsonPath('affected_special_events.0.affected_dates.0', '2026-11-02')
+            ->assertJsonPath('affected_special_events.0.can_relocate', true);
+
+        $candidates = $response->json('affected_special_events.0.candidates');
+        $this->assertNotEmpty($candidates);
+        $this->assertSame(
+            ['days_moved', 'resource_changed', 'minutes_moved'],
+            array_values(array_intersect(
+                ['days_moved', 'resource_changed', 'minutes_moved'],
+                array_keys($candidates[0]),
+            )),
+        );
+        $this->assertContains(
+            $alternateResource->resource_id,
+            $candidates[0]['resource_ids'],
+            'A special event outside normal operating hours should remain a valid candidate.',
+        );
+        $this->assertSame(0, $candidates[0]['days_moved']);
+        $this->assertTrue($candidates[0]['resource_changed']);
+        $this->assertSame('07:00:00', $candidates[0]['start_time']);
+        $this->assertSame('17:00:00', $candidates[0]['end_time']);
+        $this->assertDatabaseCount('booking_request', 1);
+    }
+
+    public function test_super_admin_must_provide_a_reason_before_receiving_reallocation_suggestions(): void
+    {
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00',
+        );
+        $specialEvent->update(['is_special_event' => true]);
+        Sanctum::actingAs($this->createAdmin());
+
+        $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00',
+        ))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['special_event_override_reason']);
+
+        $this->assertDatabaseCount('booking_request', 1);
+    }
+
+    public function test_super_admin_reallocation_response_blocks_proceeding_when_no_candidate_exists(): void
+    {
+        $this->resource->update(['buffer_minutes' => 20000]);
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00',
+        );
+        $specialEvent->update(['is_special_event' => true]);
+        Sanctum::actingAs($this->createAdmin());
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
+        $payload['special_event_override_reason'] = 'Urgent public safety briefing';
+
+        $this->postJson('/api/bookings', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'needs_reallocation')
+            ->assertJsonPath('can_proceed', false)
+            ->assertJsonPath('affected_special_events.0.can_relocate', false)
+            ->assertJsonCount(0, 'affected_special_events.0.candidates');
+
+        $this->assertDatabaseCount('booking_request', 1);
+    }
+
+    public function test_super_admin_reallocation_moves_annual_event_and_confirms_booking_atomically(): void
+    {
+        Mail::fake();
+        $alternateResource = Resource::create([
+            'name' => 'Alternate Conference Room',
+            'type' => 'facility',
+            'status' => 'available',
+        ]);
+        $this->resource->update(['buffer_minutes' => 1440]);
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '07:00',
+            '17:00',
+        );
+        $specialEvent->update([
+            'full_name' => 'Annual Festival',
+            'is_special_event' => true,
+            'special_event_template_id' => 1,
+        ]);
+        DB::table('special_event_templates')->insert([
+            'id' => 1,
+            'name' => 'Annual Festival',
+            'start_year' => 2026,
+            'start_month' => 11,
+            'start_day' => 2,
+            'end_month' => 11,
+            'end_day' => 2,
+            'resource_ids' => json_encode([$this->resource->resource_id], JSON_THROW_ON_ERROR),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $admin = $this->createAdmin();
+        Sanctum::actingAs($admin);
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
+        $payload['special_event_override_reason'] = 'Urgent public safety briefing';
+
+        $preview = $this->postJson('/api/bookings', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'needs_reallocation');
+        $choice = $this->firstSpecialEventRelocationChoice($preview->json());
+        $payload['special_event_relocations'] = [$choice];
+
+        $response = $this->postJson('/api/bookings', $payload)
+            ->assertCreated()
+            ->assertJsonPath('status', 'confirmed');
+        $newBookingId = (int) $response->json('booking_id');
+        $batchId = DB::table('priority_event_batches')->value('batch_id');
+
+        $adminBookings = $this->getJson('/api/bookings')->assertOk()->json();
+        $this->assertSame(
+            $batchId,
+            collect($adminBookings)->firstWhere('id', $newBookingId)['priority_event_batch_id'],
+        );
+        Sanctum::actingAs($this->user);
+        $this->getJson('/api/bookings')
+            ->assertOk()
+            ->assertJsonMissingPath('0.priority_event_batch_id');
+        Sanctum::actingAs($admin);
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $specialEvent->booking_id,
+            'resource_id' => $alternateResource->resource_id,
+            'start_time' => '07:00:00',
+            'end_time' => '17:00:00',
+            'status' => 'confirmed',
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $newBookingId,
+            'resource_id' => $this->resource->resource_id,
+            'status' => 'confirmed',
+            'priority_decision' => 'special_event_override_confirmed',
+        ]);
+        $this->assertDatabaseHas('priority_event_batches', [
+            'batch_id' => $batchId,
+            'reason' => 'Urgent public safety briefing',
+            'mode' => 'booking_override',
+            'status' => 'applied',
+        ]);
+        $this->assertDatabaseHas('special_event_moves', [
+            'batch_id' => $batchId,
+            'booking_id' => $specialEvent->booking_id,
+            'template_id' => 1,
+            'original_resource_id' => $this->resource->resource_id,
+            'original_date' => '2026-11-02',
+            'new_resource_id' => $alternateResource->resource_id,
+            'new_date' => '2026-11-02',
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'booking_id' => $specialEvent->booking_id,
+            'user_id' => $this->user->user_id,
+            'type' => 'SPECIAL_EVENT_RELOCATED',
+        ]);
+        $this->assertDatabaseHas('activity_logs', [
+            'action' => 'booking.special_event_override.applied',
+            'subject_id' => $batchId,
+        ]);
+        $audit = DB::table('booking_priority_audits')
+            ->where('booking_id', $newBookingId)
+            ->first();
+        $this->assertNotNull($audit);
+        $this->assertSame('special_event_override_confirmed', $audit->decision);
+        $this->assertSame($admin->user_id, (int) $audit->actor_user_id);
+        $this->assertSame(
+            'Urgent public safety briefing',
+            json_decode($audit->details, true, flags: JSON_THROW_ON_ERROR)['reason'],
+        );
+        Mail::assertSent(
+            BookingPriorityEventUpdate::class,
+            fn (BookingPriorityEventUpdate $mail): bool => $mail->hasTo($this->user->email),
+        );
+
+        app(SpecialEventReservationSeeder::class)->run();
+        $this->assertDatabaseMissing('booking_request', [
+            'resource_id' => $this->resource->resource_id,
+            'start_date' => '2026-11-02',
+            'is_special_event' => true,
+        ]);
+    }
+
+    public function test_stale_special_event_choice_saves_nothing_and_returns_fresh_suggestions(): void
+    {
+        $alternateResource = Resource::create([
+            'name' => 'Alternate Conference Room',
+            'type' => 'facility',
+            'status' => 'available',
+        ]);
+        $this->resource->update(['buffer_minutes' => 1440]);
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '07:00',
+            '17:00',
+        );
+        $specialEvent->update(['is_special_event' => true]);
+        Sanctum::actingAs($this->createAdmin());
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
+        $payload['special_event_override_reason'] = 'Urgent public safety briefing';
+
+        $preview = $this->postJson('/api/bookings', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'needs_reallocation');
+        $choice = $this->firstSpecialEventRelocationChoice($preview->json());
+        $this->assertSame([$alternateResource->resource_id], $choice['resource_ids']);
+        $blocker = BookingRequest::create([
+            'user_id' => $this->user->user_id,
+            'resource_id' => $alternateResource->resource_id,
+            'full_name' => 'New competing reservation',
+            'purpose' => 'Test reservation',
+            'start_date' => $choice['start_date'],
+            'end_date' => $choice['end_date'],
+            'start_time' => $choice['start_time'],
+            'end_time' => $choice['end_time'],
+            'status' => 'confirmed',
+        ]);
+
+        $payload['special_event_relocations'] = [$choice];
+        $refreshed = $this->postJson('/api/bookings', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'needs_reallocation')
+            ->assertJsonPath('affected_special_events.0.booking_id', $specialEvent->booking_id);
+        $freshChoices = $refreshed->json('affected_special_events.0.candidates');
+
+        $this->assertNotContains(
+            $choice,
+            array_map(
+                fn (array $candidate): array => $this->firstSpecialEventRelocationChoice([
+                    'affected_special_events' => [[
+                        'booking_id' => $specialEvent->booking_id,
+                        'candidates' => [$candidate],
+                    ]],
+                ]),
+                $freshChoices,
+            ),
+        );
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $specialEvent->booking_id,
+            'resource_id' => $this->resource->resource_id,
+            'status' => 'confirmed',
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $blocker->booking_id,
+            'resource_id' => $alternateResource->resource_id,
+            'status' => 'confirmed',
+        ]);
+        $this->assertDatabaseCount('booking_request', 2);
+        $this->assertDatabaseCount('priority_event_batches', 0);
+    }
+
+    public function test_super_admin_can_reallocate_a_vehicle_event_while_booking_multiple_vehicles(): void
+    {
+        $firstVehicle = Resource::create([
+            'name' => 'Nissan Navara',
+            'type' => 'vehicle',
+            'resource_type' => 'utility_vehicle',
+            'status' => 'available',
+            'price_per_hour' => 1000,
+        ]);
+        $secondVehicle = Resource::create([
+            'name' => 'Toyota HiAce',
+            'type' => 'vehicle',
+            'resource_type' => 'utility_vehicle',
+            'status' => 'available',
+            'price_per_hour' => 1200,
+        ]);
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00',
+        );
+        $specialEvent->update(['resource_id' => $secondVehicle->resource_id, 'is_special_event' => true]);
+        Sanctum::actingAs($this->createAdmin());
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
+        $payload['resource_id'] = $firstVehicle->resource_id;
+        $payload['resource_ids'] = [$firstVehicle->resource_id, $secondVehicle->resource_id];
+        $payload['priority_category_id'] = $this->vehicleFallbackId();
+        $payload['special_event_override_reason'] = 'Urgent public safety briefing';
+
+        $preview = $this->postJson('/api/bookings', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'needs_reallocation');
+        $payload['special_event_relocations'] = [
+            $this->firstSpecialEventRelocationChoice($preview->json()),
+        ];
+
+        $response = $this->postJson('/api/bookings', $payload)
+            ->assertCreated()
+            ->assertJsonPath('status', 'confirmed');
+        $newBookingId = (int) $response->json('booking_id');
+
+        $this->assertDatabaseHas('booking_vehicles', [
+            'booking_id' => $newBookingId,
+            'resource_id' => $firstVehicle->resource_id,
+        ]);
+        $this->assertDatabaseHas('booking_vehicles', [
+            'booking_id' => $newBookingId,
+            'resource_id' => $secondVehicle->resource_id,
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $newBookingId,
+            'status' => 'confirmed',
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $specialEvent->booking_id,
+            'status' => 'confirmed',
+        ]);
+    }
+
+    public function test_booking_override_undo_restores_the_event_and_cancels_the_admin_booking(): void
+    {
+        $alternateResource = Resource::create([
+            'name' => 'Alternate Conference Room',
+            'type' => 'facility',
+            'status' => 'available',
+        ]);
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '07:00',
+            '17:00',
+        );
+        $specialEvent->update(['is_special_event' => true, 'activity_title' => 'Annual Festival']);
+        $override = $this->applyBookingOverrideForUndo($specialEvent);
+
+        $this->assertSame($override['batch_id'], $override['booking_response']['priority_event_batch_id']);
+
+        $this->postJson("/api/admin/priority-events/{$override['batch_id']}/undo")
+            ->assertOk()
+            ->assertJsonPath('undone', true)
+            ->assertJsonPath('status', 'undone')
+            ->assertJsonPath('restored_booking_ids.0', $specialEvent->booking_id)
+            ->assertJsonPath('cancelled_reservation_ids.0', $override['booking_id']);
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $specialEvent->booking_id,
+            'resource_id' => $this->resource->resource_id,
+            'status' => 'confirmed',
+        ]);
+        $restoredEvent = DB::table('booking_request')
+            ->where('booking_id', $specialEvent->booking_id)
+            ->first();
+        $this->assertSame('2026-11-02', Carbon::parse($restoredEvent->start_date)->toDateString());
+        $this->assertSame('07:00', $restoredEvent->start_time);
+        $this->assertSame('17:00', $restoredEvent->end_time);
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $override['booking_id'],
+            'priority_event_batch_id' => $override['batch_id'],
+            'status' => 'cancelled',
+            'priority_decision' => 'priority_event_undone',
+        ]);
+        $this->assertDatabaseHas('priority_event_batches', [
+            'batch_id' => $override['batch_id'],
+            'status' => 'undone',
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'booking_id' => $specialEvent->booking_id,
+            'user_id' => $this->user->user_id,
+            'type' => 'BOOKING_RESTORED',
+        ]);
+    }
+
+    public function test_booking_override_undo_is_blocked_if_the_original_slot_has_been_taken(): void
+    {
+        $alternateResource = Resource::create([
+            'name' => 'Alternate Conference Room',
+            'type' => 'facility',
+            'status' => 'available',
+        ]);
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '07:00',
+            '17:00',
+        );
+        $specialEvent->update(['is_special_event' => true]);
+        $override = $this->applyBookingOverrideForUndo($specialEvent);
+        $blocker = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '07:00',
+            '17:00',
+        );
+
+        $this->postJson("/api/admin/priority-events/{$override['batch_id']}/undo")
+            ->assertConflict()
+            ->assertJsonPath('undone', false)
+            ->assertJsonPath('status', 'blocked')
+            ->assertJsonPath('blockers.0.booking_id', $specialEvent->booking_id)
+            ->assertJsonPath('blockers.0.conflicting_booking_ids.0', $blocker->booking_id)
+            ->assertJsonPath('can_restore_available_only', false);
+
+        $this->postJson("/api/admin/priority-events/{$override['batch_id']}/undo", [
+            'restore_available_only' => true,
+        ])
+            ->assertConflict()
+            ->assertJsonPath('undone', false)
+            ->assertJsonPath('status', 'blocked')
+            ->assertJsonPath('message', 'A booking override must be undone as a whole; partial restoration is not supported.');
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $specialEvent->booking_id,
+            'resource_id' => $alternateResource->resource_id,
+            'status' => 'confirmed',
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $override['booking_id'],
+            'status' => 'confirmed',
+        ]);
+        $this->assertDatabaseHas('priority_event_batches', [
+            'batch_id' => $override['batch_id'],
+            'status' => 'applied',
+        ]);
+    }
+
+    public function test_multi_day_special_event_moves_only_the_affected_dates_and_undo_restores_the_full_span(): void
+    {
+        $alternateResource = Resource::create([
+            'name' => 'Alternate Conference Room',
+            'type' => 'facility',
+            'status' => 'available',
+        ]);
+        $this->resource->update(['buffer_minutes' => 1440]);
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-04',
+            '07:00',
+            '17:00',
+        );
+        $specialEvent->update([
+            'full_name' => 'Annual Festival',
+            'is_special_event' => true,
+            'special_event_template_id' => 1,
+            'activity_title' => 'Annual Festival',
+        ]);
+        DB::table('special_event_templates')->insert([
+            'id' => 1,
+            'name' => 'Annual Festival',
+            'start_year' => 2026,
+            'start_month' => 11,
+            'start_day' => 2,
+            'end_month' => 11,
+            'end_day' => 4,
+            'resource_ids' => json_encode([$this->resource->resource_id], JSON_THROW_ON_ERROR),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $admin = $this->createAdmin();
+        Sanctum::actingAs($admin);
+
+        $payload = $this->bookingPayload('2026-11-03', '2026-11-03', '08:00', '09:00');
+        $payload['special_event_override_reason'] = 'Urgent public safety briefing';
+        $preview = $this->postJson('/api/bookings', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'needs_reallocation')
+            ->assertJsonPath('affected_special_events.0.affected_dates.0', '2026-11-03')
+            ->assertJsonPath('affected_special_events.0.candidates.0.start_date', '2026-11-03')
+            ->assertJsonPath('affected_special_events.0.candidates.0.end_date', '2026-11-03');
+        $payload['special_event_relocations'] = [
+            $this->firstSpecialEventRelocationChoice($preview->json()),
+        ];
+
+        $response = $this->postJson('/api/bookings', $payload)
+            ->assertCreated()
+            ->assertJsonPath('status', 'confirmed');
+        $newBookingId = (int) $response->json('booking_id');
+        $batchId = $response->json('priority_event_batch_id');
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $specialEvent->booking_id,
+            'resource_id' => $alternateResource->resource_id,
+            'status' => 'confirmed',
+        ]);
+        $sourceEventDates = DB::table('booking_request')
+            ->where('is_special_event', true)
+            ->where('resource_id', $this->resource->resource_id)
+            ->where('status', 'confirmed')
+            ->orderBy('start_date')
+            ->pluck('start_date')
+            ->map(fn (string $date): string => Carbon::parse($date)->toDateString())
+            ->all();
+        $this->assertSame(['2026-11-02', '2026-11-04'], $sourceEventDates);
+        $this->assertDatabaseHas('special_event_moves', [
+            'batch_id' => $batchId,
+            'booking_id' => $specialEvent->booking_id,
+            'template_id' => 1,
+            'original_resource_id' => $this->resource->resource_id,
+            'original_date' => '2026-11-03',
+            'new_resource_id' => $alternateResource->resource_id,
+            'new_date' => '2026-11-03',
+        ]);
+        $this->assertDatabaseCount('special_event_moves', 1);
+        app(SpecialEventReservationSeeder::class)->run();
+        $this->assertSame(
+            ['2026-11-02', '2026-11-04'],
+            DB::table('booking_request')
+                ->where('is_special_event', true)
+                ->where('resource_id', $this->resource->resource_id)
+                ->where('status', 'confirmed')
+                ->where('start_date', '<', '2026-11-05')
+                ->orderBy('start_date')
+                ->pluck('start_date')
+                ->map(fn (string $date): string => Carbon::parse($date)->toDateString())
+                ->all(),
+        );
+
+        $batchMoves = json_decode(
+            DB::table('priority_event_batches')->where('batch_id', $batchId)->value('moves'),
+            true,
+            flags: JSON_THROW_ON_ERROR,
+        );
+        $fragmentIds = collect($batchMoves)
+            ->where('type', 'booking_override_event_fragment')
+            ->pluck('booking_id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+        $this->assertCount(2, $fragmentIds);
+
+        $this->postJson("/api/admin/priority-events/{$batchId}/undo")
+            ->assertOk()
+            ->assertJsonPath('undone', true)
+            ->assertJsonPath('status', 'undone')
+            ->assertJsonPath('restored_booking_ids.0', $specialEvent->booking_id);
+
+        $restoredEvent = DB::table('booking_request')
+            ->where('booking_id', $specialEvent->booking_id)
+            ->first();
+        $this->assertSame($this->resource->resource_id, (int) $restoredEvent->resource_id);
+        $this->assertSame('2026-11-02', Carbon::parse($restoredEvent->start_date)->toDateString());
+        $this->assertSame('2026-11-04', Carbon::parse($restoredEvent->end_date)->toDateString());
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $newBookingId,
+            'status' => 'cancelled',
+        ]);
+        foreach ($fragmentIds as $fragmentId) {
+            $this->assertDatabaseHas('booking_request', [
+                'booking_id' => $fragmentId,
+                'status' => 'cancelled',
+                'priority_decision' => 'priority_event_undone',
+            ]);
+        }
+    }
+
+    public function test_regular_users_and_barangay_admins_receive_normal_conflicts_for_special_events(): void
+    {
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00',
+        );
+        $specialEvent->update(['is_special_event' => true]);
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
+
+        foreach (['user', 'barangay_admin'] as $role) {
+            $requester = User::create([
+                'full_name' => "Booking Test {$role}",
+                'email' => "{$role}@example.test",
+                'password_hash' => 'not-a-real-password',
+                'role' => $role,
+            ]);
+            Sanctum::actingAs($requester);
+
+            $this->postJson('/api/bookings', $payload)
+                ->assertStatus(409)
+                ->assertJsonPath('conflict', true)
+                ->assertJsonMissingPath('needs_reallocation')
+                ->assertJsonMissingPath('affected_special_events');
+        }
+
+        $this->assertDatabaseCount('booking_request', 1);
+    }
+
+    public function test_super_admin_gets_normal_conflict_when_any_conflicting_booking_is_not_special(): void
+    {
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00',
+        );
+        $specialEvent->update(['is_special_event' => true]);
+        $regularBooking = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00',
+        );
+        $admin = $this->createAdmin();
+        Sanctum::actingAs($admin);
+
+        $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00',
+        ))
+            ->assertStatus(409)
+            ->assertJsonPath('conflict', true)
+            ->assertJsonMissingPath('needs_reallocation')
+            ->assertJsonMissingPath('affected_special_events');
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $regularBooking->booking_id,
+            'status' => 'confirmed',
+        ]);
+        $this->assertDatabaseCount('booking_request', 2);
     }
 
     public function test_only_tier_one_can_displace_a_booking_starting_within_24_hours(): void
@@ -2540,6 +3255,55 @@ class BookingConflictDetectionTest extends TestCase
             'end_time' => $endTime,
             'purpose' => 'Test reservation',
             'priority_category_id' => 1,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $preview
+     * @return array<string, mixed>
+     */
+    private function firstSpecialEventRelocationChoice(array $preview): array
+    {
+        $event = $preview['affected_special_events'][0];
+        $candidate = $event['candidates'][0];
+
+        return [
+            'booking_id' => (int) $event['booking_id'],
+            'resource_ids' => $candidate['resource_ids'],
+            'start_date' => $candidate['start_date'],
+            'end_date' => $candidate['end_date'],
+            'start_time' => $candidate['start_time'],
+            'end_time' => $candidate['end_time'],
+        ];
+    }
+
+    /**
+     * @return array{batch_id: string, booking_id: int, booking_response: array<string, mixed>}
+     */
+    private function applyBookingOverrideForUndo(BookingRequest $specialEvent): array
+    {
+        Mail::fake();
+        $this->resource->update(['buffer_minutes' => 1440]);
+        Sanctum::actingAs($this->createAdmin());
+
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
+        $payload['special_event_override_reason'] = 'Urgent public safety briefing';
+        $preview = $this->postJson('/api/bookings', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'needs_reallocation')
+            ->assertJsonPath('affected_special_events.0.booking_id', $specialEvent->booking_id);
+        $payload['special_event_relocations'] = [
+            $this->firstSpecialEventRelocationChoice($preview->json()),
+        ];
+        $bookingResponse = $this->postJson('/api/bookings', $payload)
+            ->assertCreated()
+            ->assertJsonPath('status', 'confirmed')
+            ->json();
+
+        return [
+            'batch_id' => $bookingResponse['priority_event_batch_id'],
+            'booking_id' => (int) $bookingResponse['booking_id'],
+            'booking_response' => $bookingResponse,
         ];
     }
 }

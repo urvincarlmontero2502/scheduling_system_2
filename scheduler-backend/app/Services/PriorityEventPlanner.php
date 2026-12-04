@@ -193,10 +193,91 @@ class PriorityEventPlanner
     }
 
     /**
+     * Return ranked destinations for a special event displaced by a booking request.
+     *
+     * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $newBookingSlot
+     * @param  array<int>  $movingBookingIds
+     * @return array<int, array<string, mixed>>
+     */
+    public function specialEventCandidates(
+        BookingRequest $booking,
+        array $newBookingSlot,
+        array $movingBookingIds,
+    ): array {
+        $affectedSegment = $this->affectedSpecialEventSegment($booking, $newBookingSlot);
+        $newBookingResourceIds = array_values(array_unique(array_map('intval', $newBookingSlot['resource_ids'])));
+        sort($newBookingResourceIds);
+        $newBookingResources = Resource::query()
+            ->whereIn('resource_id', $newBookingResourceIds)
+            ->orderBy('resource_id')
+            ->get()
+            ->keyBy('resource_id');
+
+        $candidates = $this->candidatesFor(
+            $booking,
+            $newBookingResourceIds,
+            $newBookingResources,
+            $newBookingSlot,
+            array_values(array_unique(array_map('intval', $movingBookingIds))),
+            [],
+            5,
+            true,
+            $affectedSegment,
+        );
+
+        return array_map(function (array $candidate): array {
+            $candidateResources = Resource::query()
+                ->whereIn('resource_id', $candidate['resource_ids'])
+                ->orderBy('resource_id')
+                ->get()
+                ->map(fn (Resource $resource): array => [
+                    'resource_id' => (int) $resource->resource_id,
+                    'name' => $resource->name,
+                    'type' => $resource->type,
+                    'resource_type' => $resource->resource_type,
+                ])
+                ->all();
+
+            return [
+                ...$candidate,
+                'resources' => $candidateResources,
+            ];
+        }, $candidates);
+    }
+
+    /**
+     * Return the portion of a special event that overlaps a requested booking.
+     *
+     * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $newBookingSlot
+     * @return array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}
+     */
+    public function affectedSpecialEventSegment(
+        BookingRequest $booking,
+        array $newBookingSlot,
+    ): array {
+        $original = $this->bookingSlot($booking);
+        $affectedStart = Carbon::parse($original['start_date'])
+            ->max(Carbon::parse($newBookingSlot['start_date']));
+        $affectedEnd = Carbon::parse($original['end_date'])
+            ->min(Carbon::parse($newBookingSlot['end_date']));
+
+        if ($affectedStart->gt($affectedEnd)) {
+            throw new \LogicException('The special event does not overlap the requested booking window.');
+        }
+
+        return [
+            ...$original,
+            'start_date' => $affectedStart->toDateString(),
+            'end_date' => $affectedEnd->toDateString(),
+        ];
+    }
+
+    /**
      * @param  array<int>  $eventResourceIds
      * @param  array<string, mixed>  $eventSlot
      * @param  array<int>  $movingIds
      * @param  array<int, array<string, mixed>>  $reserved
+     * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}|null  $originalSlot
      * @return array<int, array<string, mixed>>
      */
     private function candidatesFor(
@@ -207,8 +288,10 @@ class PriorityEventPlanner
         array $movingIds,
         array $reserved,
         int $limit,
+        bool $ignoreOperatingHours = false,
+        ?array $originalSlot = null,
     ): array {
-        $original = $this->bookingSlot($booking);
+        $original = $originalSlot ?? $this->bookingSlot($booking);
         $originalResourceIds = $original['resource_ids'];
         $resourceSets = $this->resourceSets($originalResourceIds);
         $timeSlots = $this->timeSlots($original);
@@ -251,6 +334,7 @@ class PriorityEventPlanner
                 $eventSlot,
                 $movingIds,
                 $reserved,
+                $ignoreOperatingHours,
             )) {
                 $candidates[] = $candidate;
                 if (count($candidates) >= $limit) {
@@ -375,6 +459,7 @@ class PriorityEventPlanner
         array $eventSlot,
         array $movingIds,
         array $reserved,
+        bool $ignoreOperatingHours,
     ): bool {
         $candidateStart = $this->range($candidate)[0];
         $candidateEnd = $this->range($candidate)[1];
@@ -385,13 +470,20 @@ class PriorityEventPlanner
                 return false;
             }
 
-            if ($this->availability->scheduleRestriction(
-                $resource,
-                $candidate['start_date'],
-                $candidate['end_date'],
-                $candidate['start_time'],
-                $candidate['end_time'],
-            ) !== null) {
+            $restriction = $ignoreOperatingHours
+                ? $this->availability->blockedPeriodRestriction(
+                    $resource,
+                    $candidate['start_date'],
+                    $candidate['end_date'],
+                )
+                : $this->availability->scheduleRestriction(
+                    $resource,
+                    $candidate['start_date'],
+                    $candidate['end_date'],
+                    $candidate['start_time'],
+                    $candidate['end_time'],
+                );
+            if ($restriction !== null) {
                 return false;
             }
 

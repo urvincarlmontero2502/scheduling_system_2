@@ -15,6 +15,8 @@ use App\Services\ActivityLogger;
 use App\Services\BookingAvailabilityService;
 use App\Services\BookingDecisionService;
 use App\Services\BookingPriorityService;
+use App\Services\PriorityEventApplier;
+use App\Services\PriorityEventPlanner;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -183,6 +185,10 @@ class BookingController extends Controller
 
                 if ($user->isApprover()) {
                     $formatted['priority_tier'] = (int) ($b->priority_tier ?? 4);
+                }
+
+                if ($user->isAdmin()) {
+                    $formatted['priority_event_batch_id'] = $b->priority_event_batch_id;
                 }
 
                 return $formatted;
@@ -565,6 +571,29 @@ class BookingController extends Controller
                     'string',
                 ],
 
+                'special_event_override_reason' => [
+                    'nullable',
+                    'string',
+                    'max:200',
+                ],
+                'special_event_relocations' => ['sometimes', 'array', 'min:1'],
+                'special_event_relocations.*.booking_id' => ['required', 'integer', 'min:1', 'distinct'],
+                'special_event_relocations.*.resource_ids' => ['required', 'array', 'min:1'],
+                'special_event_relocations.*.resource_ids.*' => [
+                    'required',
+                    'integer',
+                    'distinct',
+                    'exists:resources,resource_id',
+                ],
+                'special_event_relocations.*.start_date' => ['required', 'date_format:Y-m-d'],
+                'special_event_relocations.*.end_date' => [
+                    'required',
+                    'date_format:Y-m-d',
+                    'after_or_equal:special_event_relocations.*.start_date',
+                ],
+                'special_event_relocations.*.start_time' => ['nullable', 'date_format:H:i,H:i:s'],
+                'special_event_relocations.*.end_time' => ['nullable', 'date_format:H:i,H:i:s'],
+
                 'destination' => [
                     'nullable',
                     'string',
@@ -682,164 +711,240 @@ class BookingController extends Controller
             $decisionService = app(BookingDecisionService::class);
             $decisionService->resolveDueGroups($resourceIds);
             $decisionWindowSeconds = $decisionService->windowSeconds();
-            $result = DB::transaction(function () use (
-                $user,
-                $validated,
-                $resourceId,
-                $resourceIds,
-                $category,
-                $priorityService,
-                $decisionService,
-                $decisionWindowSeconds
-            ) {
-                $lockedResources = Resource::whereIn('resource_id', $resourceIds)
-                    ->orderBy('resource_id')
-                    ->lockForUpdate()
-                    ->get()
-                    ->keyBy('resource_id');
 
-                if ($lockedResources->count() !== count($resourceIds)) {
-                    return ['response' => response()->json([
-                        'message' => 'One or more selected resources are unavailable.',
-                    ], 422)];
-                }
-
-                $selectedResources = collect($resourceIds)->map(
-                    fn ($id) => $lockedResources->get($id)
-                );
-                $resource = $selectedResources->first();
-                $category = PriorityCategory::query()
-                    ->whereKey($category->id)
-                    ->lockForUpdate()
-                    ->firstOrFail();
-                $priorityTier = (int) $category->tier;
-
-                if (isset($validated['resource_ids']) && $selectedResources->contains(
-                    fn ($selectedResource) => strtolower($selectedResource->type) !== 'vehicle'
-                )) {
-                    return ['response' => response()->json([
-                        'message' => 'Only utility vehicles may be requested together.',
-                        'errors' => ['resource_ids' => ['Only utility vehicles may be requested together.']],
-                    ], 422)];
-                }
-
-                $this->validatePriorityCategoryAppliesToResources($category, $selectedResources);
-
-                $maintenanceResources = $selectedResources
-                    ->filter(fn ($selectedResource) => $selectedResource->status !== 'available')
-                    ->values();
-                if ($maintenanceResources->isNotEmpty()) {
-                    return [
-                        'maintenance_resources' => $maintenanceResources,
-                        'resources' => $selectedResources,
-                    ];
-                }
-
-                foreach ($selectedResources as $selectedResource) {
-                    $restriction = app(BookingAvailabilityService::class)->scheduleRestriction(
-                        $selectedResource,
-                        $validated['start_date'],
-                        $validated['end_date'],
-                        $validated['start_time'] ?? null,
-                        $validated['end_time'] ?? null
-                    );
-
-                    if ($restriction) {
-                        return [
-                            'restriction' => $restriction,
-                            'restricted_resource' => $selectedResource,
-                            'resources' => $selectedResources,
-                        ];
-                    }
-                }
-
-                $conflicts = $this->conflictsForResources(
-                    $resourceIds,
-                    $validated['start_date'],
-                    $validated['end_date'],
-                    $validated['start_time'] ?? null,
-                    $validated['end_time'] ?? null,
-                    null
-                );
-
-                $persistBooking = function (string $status, string $decision) use (
+            if ($user->isAdmin() && array_key_exists('special_event_relocations', $validated)) {
+                $overrideResult = app(PriorityEventApplier::class)->applyBookingOverride(
                     $user,
                     $validated,
-                    $resourceId,
-                    $category,
-                    $priorityTier,
-                    $priorityService,
-                    $selectedResources,
-                    $resource
-                ): BookingRequest {
-                    $booking = BookingRequest::create([
-                        'user_id' => $user->user_id,
-                        'resource_id' => $resourceId,
-                        'full_name' => $validated['full_name'] ?? $user->full_name,
-                        'purpose' => $category->name,
-                        'destination' => $validated['destination'] ?? null,
-                        'price_per_day' => $resource?->type === 'facility'
-                            ? $resource->price_per_day
-                            : null,
-                        'price_per_hour' => $resource?->type === 'vehicle'
-                            ? $resource->price_per_hour
-                            : null,
+                    $resourceIds,
+                );
+                if (! ($overrideResult['applied'] ?? false)) {
+                    $newBookingSlot = [
+                        'resource_ids' => $resourceIds,
                         'start_date' => $validated['start_date'],
                         'end_date' => $validated['end_date'],
                         'start_time' => $validated['start_time'] ?? null,
                         'end_time' => $validated['end_time'] ?? null,
-                        'cell_number' => $validated['cell_number'] ?? null,
-                        'address' => $validated['address'] ?? null,
-                        'email' => ($validated['email'] ?? null) ?: ($user->email ?? 'N/A'),
-                        'status' => $status,
-                        'attendees' => $validated['attendees'] ?? null,
-                        'priority' => 'normal',
-                        'priority_category_id' => $category->id,
-                        'activity_title' => $validated['activity_title'] ?? null,
-                        'priority_tier' => $priorityTier,
-                        'priority_decision' => $decision,
-                    ]);
-
-                    if (strtolower($resource->type) === 'vehicle') {
-                        $vehicleRates = $selectedResources->mapWithKeys(fn ($vehicle) => [
-                            $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
-                        ])->all();
-                        $booking->vehicles()->sync($vehicleRates);
+                    ];
+                    $allConflicts = $this->allConflictsForResources(
+                        $resourceIds,
+                        $validated['start_date'],
+                        $validated['end_date'],
+                        $validated['start_time'] ?? null,
+                        $validated['end_time'] ?? null,
+                    );
+                    $reallocationResponse = $this->specialEventReallocationResponse(
+                        $user,
+                        $allConflicts,
+                        $newBookingSlot,
+                        $validated['special_event_override_reason'] ?? null,
+                        $overrideResult['message'] ?? null,
+                    );
+                    if ($reallocationResponse !== null) {
+                        return $reallocationResponse;
                     }
 
-                    $referenceId = 'JBG-'.date('Y').'-'.str_pad($booking->booking_id, 4, '0', STR_PAD_LEFT);
-                    $booking->update(['reference_id' => $referenceId]);
-                    $priorityService->recordDecision($booking, $decision, $user, [
-                        'priority_tier' => $priorityTier,
-                    ]);
+                    $conflicts = $this->conflictsForResources(
+                        $resourceIds,
+                        $validated['start_date'],
+                        $validated['end_date'],
+                        $validated['start_time'] ?? null,
+                        $validated['end_time'] ?? null,
+                    );
+                    if ($conflicts !== []) {
+                        return $this->bookingConflictResponse(
+                            $conflicts,
+                            $resourceIds,
+                            $resources,
+                            $validated['start_date'],
+                            $validated['end_date'],
+                            $validated['start_time'] ?? null,
+                            $validated['end_time'] ?? null,
+                        );
+                    }
 
-                    return $booking;
-                };
-
-                if ($conflicts !== []) {
-                    return [
-                        'conflicts' => $conflicts,
-                        'resources' => $lockedResources,
-                    ];
+                    return response()->json([
+                        'message' => $overrideResult['message']
+                            ?? 'The booking conflict changed; nothing was saved. Submit the booking again.',
+                        'conflict' => false,
+                        'reason' => 'reallocation_stale',
+                        'needs_reallocation' => false,
+                        'affected_special_events' => [],
+                    ], 409);
                 }
 
-                $isProcessing = $decisionWindowSeconds > 0;
-                $booking = $persistBooking(
-                    $isProcessing ? 'processing' : 'confirmed',
-                    $isProcessing ? 'decision_window_opened' : 'confirmed_first_come'
-                );
-                if ($isProcessing) {
-                    $booking->update([
-                        'decision_at' => $decisionService->decisionAtFor($booking, $decisionWindowSeconds),
-                    ]);
-                }
-
-                return [
-                    'booking' => $booking,
-                    'resources' => $selectedResources,
-                    'processing' => $isProcessing,
+                $result = [
+                    'booking' => $overrideResult['booking'],
+                    'resources' => $overrideResult['resources'],
+                    'processing' => false,
                 ];
-            });
+            } else {
+                $result = DB::transaction(function () use (
+                    $user,
+                    $validated,
+                    $resourceId,
+                    $resourceIds,
+                    $category,
+                    $priorityService,
+                    $decisionService,
+                    $decisionWindowSeconds
+                ) {
+                    $lockedResources = Resource::whereIn('resource_id', $resourceIds)
+                        ->orderBy('resource_id')
+                        ->lockForUpdate()
+                        ->get()
+                        ->keyBy('resource_id');
+
+                    if ($lockedResources->count() !== count($resourceIds)) {
+                        return ['response' => response()->json([
+                            'message' => 'One or more selected resources are unavailable.',
+                        ], 422)];
+                    }
+
+                    $selectedResources = collect($resourceIds)->map(
+                        fn ($id) => $lockedResources->get($id)
+                    );
+                    $resource = $selectedResources->first();
+                    $category = PriorityCategory::query()
+                        ->whereKey($category->id)
+                        ->lockForUpdate()
+                        ->firstOrFail();
+                    $priorityTier = (int) $category->tier;
+
+                    if (isset($validated['resource_ids']) && $selectedResources->contains(
+                        fn ($selectedResource) => strtolower($selectedResource->type) !== 'vehicle'
+                    )) {
+                        return ['response' => response()->json([
+                            'message' => 'Only utility vehicles may be requested together.',
+                            'errors' => ['resource_ids' => ['Only utility vehicles may be requested together.']],
+                        ], 422)];
+                    }
+
+                    $this->validatePriorityCategoryAppliesToResources($category, $selectedResources);
+
+                    $maintenanceResources = $selectedResources
+                        ->filter(fn ($selectedResource) => $selectedResource->status !== 'available')
+                        ->values();
+                    if ($maintenanceResources->isNotEmpty()) {
+                        return [
+                            'maintenance_resources' => $maintenanceResources,
+                            'resources' => $selectedResources,
+                        ];
+                    }
+
+                    foreach ($selectedResources as $selectedResource) {
+                        $restriction = app(BookingAvailabilityService::class)->scheduleRestriction(
+                            $selectedResource,
+                            $validated['start_date'],
+                            $validated['end_date'],
+                            $validated['start_time'] ?? null,
+                            $validated['end_time'] ?? null
+                        );
+
+                        if ($restriction) {
+                            return [
+                                'restriction' => $restriction,
+                                'restricted_resource' => $selectedResource,
+                                'resources' => $selectedResources,
+                            ];
+                        }
+                    }
+
+                    $conflicts = $this->conflictsForResources(
+                        $resourceIds,
+                        $validated['start_date'],
+                        $validated['end_date'],
+                        $validated['start_time'] ?? null,
+                        $validated['end_time'] ?? null,
+                        null
+                    );
+
+                    $persistBooking = function (string $status, string $decision) use (
+                        $user,
+                        $validated,
+                        $resourceId,
+                        $category,
+                        $priorityTier,
+                        $priorityService,
+                        $selectedResources,
+                        $resource
+                    ): BookingRequest {
+                        $booking = BookingRequest::create([
+                            'user_id' => $user->user_id,
+                            'resource_id' => $resourceId,
+                            'full_name' => $validated['full_name'] ?? $user->full_name,
+                            'purpose' => $category->name,
+                            'destination' => $validated['destination'] ?? null,
+                            'price_per_day' => $resource?->type === 'facility'
+                                ? $resource->price_per_day
+                                : null,
+                            'price_per_hour' => $resource?->type === 'vehicle'
+                                ? $resource->price_per_hour
+                                : null,
+                            'start_date' => $validated['start_date'],
+                            'end_date' => $validated['end_date'],
+                            'start_time' => $validated['start_time'] ?? null,
+                            'end_time' => $validated['end_time'] ?? null,
+                            'cell_number' => $validated['cell_number'] ?? null,
+                            'address' => $validated['address'] ?? null,
+                            'email' => ($validated['email'] ?? null) ?: ($user->email ?? 'N/A'),
+                            'status' => $status,
+                            'attendees' => $validated['attendees'] ?? null,
+                            'priority' => 'normal',
+                            'priority_category_id' => $category->id,
+                            'activity_title' => $validated['activity_title'] ?? null,
+                            'priority_tier' => $priorityTier,
+                            'priority_decision' => $decision,
+                        ]);
+
+                        if (strtolower($resource->type) === 'vehicle') {
+                            $vehicleRates = $selectedResources->mapWithKeys(fn ($vehicle) => [
+                                $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
+                            ])->all();
+                            $booking->vehicles()->sync($vehicleRates);
+                        }
+
+                        $referenceId = 'JBG-'.date('Y').'-'.str_pad($booking->booking_id, 4, '0', STR_PAD_LEFT);
+                        $booking->update(['reference_id' => $referenceId]);
+                        $priorityService->recordDecision($booking, $decision, $user, [
+                            'priority_tier' => $priorityTier,
+                        ]);
+
+                        return $booking;
+                    };
+
+                    if ($conflicts !== []) {
+                        return [
+                            'conflicts' => $conflicts,
+                            'all_conflicts' => $this->allConflictsForResources(
+                                $resourceIds,
+                                $validated['start_date'],
+                                $validated['end_date'],
+                                $validated['start_time'] ?? null,
+                                $validated['end_time'] ?? null,
+                            ),
+                            'resources' => $lockedResources,
+                        ];
+                    }
+
+                    $isProcessing = $decisionWindowSeconds > 0;
+                    $booking = $persistBooking(
+                        $isProcessing ? 'processing' : 'confirmed',
+                        $isProcessing ? 'decision_window_opened' : 'confirmed_first_come'
+                    );
+                    if ($isProcessing) {
+                        $booking->update([
+                            'decision_at' => $decisionService->decisionAtFor($booking, $decisionWindowSeconds),
+                        ]);
+                    }
+
+                    return [
+                        'booking' => $booking,
+                        'resources' => $selectedResources,
+                        'processing' => $isProcessing,
+                    ];
+                });
+            }
             if (isset($result['response'])) {
                 return $result['response'];
             }
@@ -890,6 +995,22 @@ class BookingController extends Controller
                 );
             }
             if (isset($result['conflicts'])) {
+                $reallocationResponse = $this->specialEventReallocationResponse(
+                    $user,
+                    $result['all_conflicts'],
+                    [
+                        'resource_ids' => $resourceIds,
+                        'start_date' => $validated['start_date'],
+                        'end_date' => $validated['end_date'],
+                        'start_time' => $validated['start_time'] ?? null,
+                        'end_time' => $validated['end_time'] ?? null,
+                    ],
+                    $validated['special_event_override_reason'] ?? null,
+                );
+                if ($reallocationResponse !== null) {
+                    return $reallocationResponse;
+                }
+
                 return $this->bookingConflictResponse(
                     $result['conflicts'],
                     $resourceIds,
@@ -1428,6 +1549,156 @@ class BookingController extends Controller
         }
 
         return $conflicts;
+    }
+
+    /**
+     * Return every confirmed conflict, including multiple bookings on one resource.
+     *
+     * @return array<int, array{booking: BookingRequest, resource_ids: array<int>}>
+     */
+    private function allConflictsForResources(
+        array $resourceIds,
+        string $startDate,
+        string $endDate,
+        ?string $startTime,
+        ?string $endTime,
+    ): array {
+        $conflicts = [];
+        $availability = app(BookingAvailabilityService::class);
+
+        foreach ($resourceIds as $resourceId) {
+            $bookings = $availability->findConfirmedConflicts(
+                (int) $resourceId,
+                $startDate,
+                $endDate,
+                $startTime,
+                $endTime,
+            );
+
+            foreach ($bookings as $booking) {
+                $bookingId = (int) $booking->booking_id;
+                $conflicts[$bookingId] ??= [
+                    'booking' => $booking,
+                    'resource_ids' => [],
+                ];
+                $conflicts[$bookingId]['resource_ids'][] = (int) $resourceId;
+            }
+        }
+
+        foreach ($conflicts as &$conflict) {
+            $conflict['resource_ids'] = array_values(array_unique($conflict['resource_ids']));
+        }
+        unset($conflict);
+
+        return array_values($conflicts);
+    }
+
+    /**
+     * Return a read-only relocation response only when every conflict is a movable special event.
+     *
+     * @param  array<int, array{booking: BookingRequest, resource_ids: array<int>}>  $conflicts
+     * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $newBookingSlot
+     */
+    private function specialEventReallocationResponse(
+        User $user,
+        array $conflicts,
+        array $newBookingSlot,
+        ?string $overrideReason,
+        ?string $overrideMessage = null,
+    ) {
+        if (! $user->isAdmin() || $conflicts === []) {
+            return null;
+        }
+
+        $bookings = collect($conflicts)
+            ->pluck('booking')
+            ->unique('booking_id')
+            ->values();
+        if ($bookings->contains(fn (BookingRequest $booking): bool => ! $booking->is_special_event
+            || $booking->priority_event_batch_id !== null
+            || $booking->priority_decision === 'priority_event_reserved')) {
+            return null;
+        }
+
+        if (trim((string) $overrideReason) === '') {
+            throw ValidationException::withMessages([
+                'special_event_override_reason' => [
+                    'A short reason is required when booking over a special event.',
+                ],
+            ]);
+        }
+
+        $movingBookingIds = $bookings->pluck('booking_id')->map(fn ($id): int => (int) $id)->all();
+        $planner = app(PriorityEventPlanner::class);
+        $requestedStart = Carbon::parse($newBookingSlot['start_date']);
+        $requestedEnd = Carbon::parse($newBookingSlot['end_date']);
+        $affectedSpecialEvents = $bookings
+            ->map(function (BookingRequest $booking) use (
+                $movingBookingIds,
+                $newBookingSlot,
+                $planner,
+                $requestedStart,
+                $requestedEnd,
+            ): array {
+                $resourceIds = $this->resourceIdsForBooking($booking);
+                $resources = Resource::withTrashed()
+                    ->whereIn('resource_id', $resourceIds)
+                    ->orderBy('resource_id')
+                    ->get();
+                $eventStart = Carbon::parse($booking->start_date);
+                $eventEnd = Carbon::parse($booking->end_date);
+                $affectedStart = $eventStart->greaterThan($requestedStart) ? $eventStart : $requestedStart;
+                $affectedEnd = $eventEnd->lessThan($requestedEnd) ? $eventEnd : $requestedEnd;
+                $affectedDates = [];
+                if ($affectedStart->lte($affectedEnd)) {
+                    for ($date = $affectedStart->copy(); $date->lte($affectedEnd); $date->addDay()) {
+                        $affectedDates[] = $date->toDateString();
+                    }
+                }
+                if ($affectedDates === []) {
+                    $affectedDates[] = $booking->start_date->toDateString();
+                }
+
+                $candidates = $planner->specialEventCandidates(
+                    $booking,
+                    $newBookingSlot,
+                    $movingBookingIds,
+                );
+
+                return [
+                    'booking_id' => (int) $booking->booking_id,
+                    'name' => $booking->activity_title ?: ($booking->full_name ?: $booking->purpose),
+                    'original' => [
+                        'resource_ids' => $resourceIds,
+                        'resources' => $resources->map(fn (Resource $resource): array => [
+                            'resource_id' => (int) $resource->resource_id,
+                            'name' => $resource->name,
+                        ])->values()->all(),
+                        'start_date' => $booking->start_date->toDateString(),
+                        'end_date' => $booking->end_date->toDateString(),
+                        'start_time' => $booking->start_time,
+                        'end_time' => $booking->end_time,
+                    ],
+                    'affected_dates' => $affectedDates,
+                    'spans_multiple_days' => ! $booking->start_date->isSameDay($booking->end_date),
+                    'candidates' => $candidates,
+                    'can_relocate' => $candidates !== [],
+                ];
+            })
+            ->values()
+            ->all();
+
+        return response()->json([
+            'message' => $overrideMessage
+                ?? 'The requested time is occupied by special events. Choose a suggested place for each event before confirming your booking.',
+            'conflict' => true,
+            'reason' => 'needs_reallocation',
+            'needs_reallocation' => true,
+            'can_proceed' => collect($affectedSpecialEvents)->every(
+                fn (array $event): bool => $event['can_relocate']
+            ),
+            'affected_special_events' => $affectedSpecialEvents,
+        ], 409);
     }
 
     private function findAvailableScheduleSuggestions(

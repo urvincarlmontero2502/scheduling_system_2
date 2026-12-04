@@ -85,7 +85,7 @@ class SpecialEventReservationSeeder
 
                     $existing = DB::table('booking_request')
                         ->where('resource_id', $resourceId)
-                        ->where('start_date', $day)
+                        ->whereDate('start_date', $day)
                         ->where('full_name', $template->name)
                         ->where('is_special_event', true)
                         ->whereNull('deleted_at')

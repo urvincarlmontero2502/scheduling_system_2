@@ -48,6 +48,18 @@ class PriorityEventUndoService
                 ];
             }
 
+            if ($batch->mode === 'booking_override' && $restoreAvailableOnly) {
+                return [
+                    'undone' => false,
+                    'batch_id' => $batchId,
+                    'status' => 'blocked',
+                    'message' => 'A booking override must be undone as a whole; partial restoration is not supported.',
+                    'blockers' => [],
+                    'restorable_booking_ids' => [],
+                    'can_restore_available_only' => false,
+                ];
+            }
+
             $moves = json_decode($batch->moves, true, flags: JSON_THROW_ON_ERROR);
             $targetMoves = array_values(array_filter(
                 $moves,
@@ -60,7 +72,15 @@ class PriorityEventUndoService
             usort($targetMoves, fn (array $left, array $right): int => (int) $left['booking_id'] <=> (int) $right['booking_id']);
 
             $reservationIds = collect($moves)
-                ->filter(fn (array $move): bool => ($move['type'] ?? null) === 'priority_event_reservation')
+                ->filter(fn (array $move): bool => in_array(
+                    $move['type'] ?? null,
+                    [
+                        'priority_event_reservation',
+                        'booking_override_booking',
+                        'booking_override_event_fragment',
+                    ],
+                    true,
+                ))
                 ->pluck('booking_id')
                 ->map(fn ($id): int => (int) $id)
                 ->all();
@@ -164,7 +184,15 @@ class PriorityEventUndoService
             $restoredIdSet = array_flip($restoredIds);
             $blockerIds = array_flip(array_column($blockers, 'booking_id'));
             foreach ($moves as &$move) {
-                if (($move['type'] ?? null) === 'priority_event_reservation') {
+                if (in_array(
+                    $move['type'] ?? null,
+                    [
+                        'priority_event_reservation',
+                        'booking_override_booking',
+                        'booking_override_event_fragment',
+                    ],
+                    true,
+                )) {
                     $move['undo_status'] = 'cancelled';
                 } elseif (isset($move['booking_id']) && isset($restoredIdSet[(int) $move['booking_id']])) {
                     $move['undo_status'] = 'restored';

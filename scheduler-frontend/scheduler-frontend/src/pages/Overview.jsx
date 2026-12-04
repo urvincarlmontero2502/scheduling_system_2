@@ -185,6 +185,13 @@ export default function Overview() {
         const status = err?.response?.status;
         if (status === 409) {
           const data = err?.response?.data || {};
+          if (data.needs_reallocation) {
+            return Promise.reject({
+              type: "needs_reallocation",
+              message: data.message || "Choose a new place for the special event.",
+              plan: data,
+            });
+          }
           const alternatives = data.alternatives || [];
           return Promise.reject({
             type: "conflict",

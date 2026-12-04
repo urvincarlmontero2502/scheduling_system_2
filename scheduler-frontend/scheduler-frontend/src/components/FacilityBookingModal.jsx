@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import * as api from "../api/endpoints";
+import { useAuth } from "../context/AuthContext";
 import { getTodayDateInManila } from "../utils/bookingDates";
 import {
   calculateDailyBookingEstimate,
@@ -25,6 +26,14 @@ import {
 } from "lucide-react";
 import { findAvailableAlternativeResources } from "../utils/bookingAlternatives";
 import PriorityCategoryPicker from "./PriorityCategoryPicker";
+import SpecialEventOverrideResult from "./SpecialEventOverrideResult";
+import SpecialEventReallocationPicker, {
+  canConfirmSpecialEventReallocation,
+} from "./SpecialEventReallocationPicker";
+import {
+  appendSpecialEventRelocations,
+  createBookingFormData,
+} from "../utils/specialEventReallocationUi.js";
 
 // Helper: robustly extract date parts from various formats
 const parseDate = (dateStr) => {
@@ -77,6 +86,8 @@ export default function FacilityBookingModal({
   selectedFacility,
   availableFacilities = [],
 }) {
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === "admin";
   const [formData, setFormData] = useState({
     start_date: "",
     end_date: "",
@@ -109,6 +120,13 @@ export default function FacilityBookingModal({
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [submitError, setSubmitError] = useState(null);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
+  const [specialEventOverrideReason, setSpecialEventOverrideReason] = useState("");
+  const [reallocationPlan, setReallocationPlan] = useState(null);
+  const [reallocationChoices, setReallocationChoices] = useState({});
+  const [reallocationSubmission, setReallocationSubmission] = useState(null);
+  const [appliedOverride, setAppliedOverride] = useState(null);
+  const [overrideUndoState, setOverrideUndoState] = useState(null);
+  const [undoingOverride, setUndoingOverride] = useState(false);
   const minimumBookingDate = getTodayDateInManila();
   const selectedPriorityCategory = priorityCategories.find(
     (category) =>
@@ -123,6 +141,13 @@ export default function FacilityBookingModal({
     setSuggestedSlots([]);
     setSubmitAlternatives([]);
     setSubmitRecommendations([]);
+    setSpecialEventOverrideReason("");
+    setReallocationPlan(null);
+    setReallocationChoices({});
+    setReallocationSubmission(null);
+    setAppliedOverride(null);
+    setOverrideUndoState(null);
+    setUndoingOverride(false);
     onClose();
   };
 
@@ -135,13 +160,58 @@ export default function FacilityBookingModal({
       return;
     }
 
+    const relocatedEvents = (reallocationPlan?.affected_special_events || [])
+      .map((event) => ({
+        ...event,
+        selectedCandidate: reallocationChoices[String(event.booking_id)],
+      }))
+      .filter((event) => event.selectedCandidate);
+    if (isSuperAdmin && booking.priority_event_batch_id && relocatedEvents.length) {
+      setAppliedOverride({
+        batchId: booking.priority_event_batch_id,
+        bookingId: booking.booking_id,
+        events: relocatedEvents,
+      });
+      setReallocationPlan(null);
+      setReallocationChoices({});
+      setReallocationSubmission(null);
+      setDecisionMessage("Booking confirmed and special event relocated.");
+    } else {
+      setDecisionMessage(
+        booking.status === "cancelled"
+          ? booking.cancellation_reason || "The booking could not be confirmed."
+          : "Booking confirmed.",
+      );
+    }
     setPendingBookingId(null);
     setDecisionStatus(booking.status || "confirmed");
-    setDecisionMessage(
-      booking.status === "cancelled"
-        ? booking.cancellation_reason || "The booking could not be confirmed."
-        : "Booking confirmed.",
-    );
+  };
+
+  const handleUndoOverride = async () => {
+    if (!appliedOverride?.batchId || undoingOverride) return;
+
+    setUndoingOverride(true);
+    setOverrideUndoState(null);
+    try {
+      const { data } = await api.undoPriorityEvent(appliedOverride.batchId);
+      setOverrideUndoState({
+        undone: Boolean(data?.undone),
+        message: data?.message || "",
+        blockers: data?.blockers || [],
+      });
+      if (data?.undone) {
+        window.dispatchEvent(new Event("bookingUpdated"));
+      }
+    } catch (error) {
+      const data = error?.response?.data || {};
+      setOverrideUndoState({
+        undone: false,
+        message: data.message || "Undo failed. The booking and event were not changed.",
+        blockers: data.blockers || [],
+      });
+    } finally {
+      setUndoingOverride(false);
+    }
   };
 
   useEffect(() => {
@@ -522,7 +592,38 @@ export default function FacilityBookingModal({
     setSubmitError(null);
     setSubmitAlternatives([]);
     setSubmitRecommendations([]);
+    setReallocationPlan(null);
+    setReallocationChoices({});
+    setReallocationSubmission(null);
     setFormData((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const handleSubmissionError = (error, submittedFields = null) => {
+    if (error?.type === "needs_reallocation" && isSuperAdmin) {
+      setReallocationPlan(error.plan);
+      setReallocationChoices({});
+      setReallocationSubmission(submittedFields);
+      setSubmitError(null);
+      setSubmitAlternatives([]);
+      setSubmitRecommendations([]);
+      return;
+    }
+
+    setReallocationPlan(null);
+    setReallocationChoices({});
+    setReallocationSubmission(null);
+    if (error?.type === "conflict") {
+      setSubmitError(error.message);
+      setSubmitAlternatives(error.alternatives || []);
+      setSuggestedSlots(error.suggestions || []);
+      setSubmitRecommendations(error.recommendations || []);
+      return;
+    }
+
+    setSubmitError(error?.message || "Failed to submit booking request.");
+    setSubmitAlternatives(error?.alternatives || []);
+    setSuggestedSlots(error?.suggestions || []);
+    setSubmitRecommendations(error?.recommendations || []);
   };
 
   const selectPriorityCategory = (category) => {
@@ -537,6 +638,9 @@ export default function FacilityBookingModal({
         String(resource.resource_id || resource.id),
     );
     if (!selected) return;
+    setReallocationPlan(null);
+    setReallocationChoices({});
+    setReallocationSubmission(null);
 
     const parseSuggestion = (value) => {
       const match = String(value || "").match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
@@ -548,6 +652,9 @@ export default function FacilityBookingModal({
       item_id: selected.resource_id || selected.id,
       type: "facility",
       ...formData,
+      ...(isSuperAdmin
+        ? { special_event_override_reason: specialEventOverrideReason.trim() }
+        : {}),
       full_name: `${formData.first_name}${formData.middle_name ? " " + formData.middle_name : ""} ${formData.last_name}`.trim(),
       start_date: recommendation.start_date || suggestedStart?.date || formData.start_date,
       end_date: recommendation.end_date || suggestedEnd?.date || formData.end_date,
@@ -559,12 +666,7 @@ export default function FacilityBookingModal({
     setSubmitError(null);
     Promise.resolve(onSubmit(payload))
       .then(handleBookingAccepted)
-      .catch((err) => {
-        setSubmitError(err?.message || "The selected suggestion is no longer available.");
-        setSubmitAlternatives(err?.alternatives || []);
-        setSuggestedSlots(err?.suggestions || []);
-        setSubmitRecommendations(err?.recommendations || []);
-      })
+      .catch((error) => handleSubmissionError(error, payload))
       .finally(() => setSubmitting(false));
   };
 
@@ -766,6 +868,11 @@ export default function FacilityBookingModal({
     );
   };
 
+  const canConfirmReallocation = canConfirmSpecialEventReallocation(
+    reallocationPlan,
+    reallocationChoices,
+    availableFacilities,
+  );
   const canSubmit =
     formData.start_date &&
     formData.start_date >= minimumBookingDate &&
@@ -776,6 +883,8 @@ export default function FacilityBookingModal({
     formData.cell_number.length === 11 &&
     formData.email &&
     formData.address.trim() &&
+    (!isSuperAdmin || specialEventOverrideReason.trim()) &&
+    (!reallocationPlan || canConfirmReallocation) &&
     (!formData.attendees ||
       !selectedFacility?.capacity ||
       parseInt(formData.attendees) <= parseInt(selectedFacility.capacity));
@@ -798,7 +907,6 @@ export default function FacilityBookingModal({
       return `${y}-${m}-${dt}`;
     };
 
-    const payload = new FormData();
     const fields = {
       resource_id: selectedFacility.resource_id || selectedFacility.id,
       priority_category_id: formData.priority_category_id,
@@ -812,26 +920,21 @@ export default function FacilityBookingModal({
       email: formData.email,
       address: formData.address,
       attendees: formData.attendees ? Number(formData.attendees) : "",
+      ...(isSuperAdmin
+        ? { special_event_override_reason: specialEventOverrideReason.trim() }
+        : {}),
     };
-    Object.entries(fields).forEach(([key, value]) => {
-      if (value !== "" && value !== null && value !== undefined) {
-        payload.append(key, String(value));
-      }
-    });
+    const submittedFields =
+      reallocationPlan && reallocationSubmission
+        ? reallocationSubmission
+        : fields;
+    const payload = createBookingFormData(submittedFields);
+    if (reallocationPlan) {
+      appendSpecialEventRelocations(payload, reallocationPlan, reallocationChoices);
+    }
     Promise.resolve(onSubmit(payload))
       .then(handleBookingAccepted)
-      .catch((err) => {
-        if (err?.type === "conflict") {
-          setSubmitError(err.message);
-          setSubmitAlternatives(err.alternatives || []);
-          setSuggestedSlots(err.suggestions || []);
-          setSubmitRecommendations(err.recommendations || []);
-        } else if (err?.type === "error") {
-          setSubmitError(err.message);
-        } else {
-          setSubmitError("Failed to submit booking request.");
-        }
-      })
+      .catch((error) => handleSubmissionError(error, submittedFields))
       .finally(() => setSubmitting(false));
   };
 
@@ -995,6 +1098,29 @@ export default function FacilityBookingModal({
                     setPriorityCategoriesRetryKey((current) => current + 1)
                   }
                 />
+                {isSuperAdmin && (
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-ink">
+                      Override reason <span className="text-red-500">*</span>
+                    </label>
+                    <textarea
+                      required
+                      maxLength={200}
+                      rows={2}
+                      value={specialEventOverrideReason}
+                      onChange={(event) => {
+                        setSpecialEventOverrideReason(event.target.value);
+                        setReallocationPlan(null);
+                        setReallocationChoices({});
+                      }}
+                      placeholder="Briefly explain why this booking must take the special event's slot"
+                      className="w-full resize-y rounded-md border border-line px-3 py-1.5 text-[12.5px] outline-none focus:border-brand"
+                    />
+                    <p className="mt-0.5 text-[10px] text-steel">
+                      Required for super-admin bookings; saved in the audit log.
+                    </p>
+                  </div>
+                )}
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-ink">
                     Activity title <span className="font-normal text-steel">(optional)</span>
@@ -1176,6 +1302,31 @@ export default function FacilityBookingModal({
           </div>
           {/* Close grid + scroll body, open fixed footer */}
           </div>
+          {isSuperAdmin && reallocationPlan && !appliedOverride && (
+            <div className="mt-4">
+              <SpecialEventReallocationPicker
+                plan={reallocationPlan}
+                selections={reallocationChoices}
+                resources={availableFacilities}
+                onSelect={(bookingId, candidate) =>
+                  setReallocationChoices((current) => ({
+                    ...current,
+                    [bookingId]: candidate,
+                  }))
+                }
+              />
+            </div>
+          )}
+          {isSuperAdmin && appliedOverride && (
+            <div className="mt-4">
+              <SpecialEventOverrideResult
+                result={appliedOverride}
+                undoState={overrideUndoState}
+                undoing={undoingOverride}
+                onUndo={handleUndoOverride}
+              />
+            </div>
+          )}
           </div>
           <div className="flex flex-wrap items-end justify-end gap-3 px-6 py-4 border-t border-gray-200 flex-shrink-0 bg-white z-10">
             {conflict && (
@@ -1385,7 +1536,9 @@ export default function FacilityBookingModal({
                     Submitting...
                   </>
                 ) : (
-                  "Confirm Booking"
+                  reallocationPlan
+                    ? "Confirm relocation & booking"
+                    : "Confirm Booking"
                 )}
               </button>
             </div>

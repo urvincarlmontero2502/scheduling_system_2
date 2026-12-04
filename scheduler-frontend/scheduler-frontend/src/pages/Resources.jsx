@@ -274,6 +274,13 @@ export default function Resources() {
       .catch((err) => {
         if (err?.response?.status === 409) {
           const data = err?.response?.data || {};
+          if (data.needs_reallocation) {
+            throw {
+              type: "needs_reallocation",
+              message: data.message || "Choose a new place for the special event.",
+              plan: data,
+            };
+          }
           throw {
             type: "conflict",
             message: data.message || "The selected resource is unavailable during this time.",
