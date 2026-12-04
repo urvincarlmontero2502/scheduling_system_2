@@ -15,6 +15,7 @@ use App\Http\Controllers\SystemSettingsController;
 use App\Http\Controllers\UploadController;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 // Public Health Check Endpoint
@@ -34,6 +35,12 @@ Route::get('/health', function () {
         'api' => true,
         'database' => $dbConnected,
         'database_driver' => $databaseDriver,
+        'booking_decision_schema' => $dbConnected ? [
+            'decision_at' => Schema::hasColumn('booking_request', 'decision_at'),
+            'cancellation_reason' => Schema::hasColumn('booking_request', 'cancellation_reason'),
+            'resolution_suggestions' => Schema::hasColumn('booking_request', 'resolution_suggestions'),
+            'setting_table' => Schema::hasTable('system_settings'),
+        ] : null,
     ]);
 });
 
