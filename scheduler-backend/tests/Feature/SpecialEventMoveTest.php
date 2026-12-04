@@ -115,6 +115,108 @@ class SpecialEventMoveTest extends TestCase
         ]);
     }
 
+    public function test_moving_a_full_annual_occurrence_updates_its_future_schedule(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-05 12:00:00', 'Asia/Manila'));
+        $template = SpecialEventTemplate::create([
+            'name' => 'Community Festival',
+            'start_year' => 2026,
+            'start_month' => 12,
+            'start_day' => 21,
+            'end_month' => 12,
+            'end_day' => 21,
+            'resource_ids' => [1],
+        ]);
+        $bookingId = $this->createSpecialEventBooking('2026-12-21', 1, (int) $template->id);
+        $this->createSpecialEventBooking('2027-12-21', 1, (int) $template->id);
+        $this->createSpecialEventBooking('2028-12-21', 1, (int) $template->id);
+
+        $this->postJson('/api/admin/special-events/move', [
+            'source_year' => 2026,
+            'source_month' => 12,
+            'target_year' => 2027,
+            'target_month' => 1,
+            'template_ids' => [(int) $template->id],
+            'dates' => [],
+            'resolutions' => [],
+        ])
+            ->assertOk()
+            ->assertJsonPath('applied', true)
+            ->assertJsonPath('recurring_schedule_updated', true);
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $bookingId,
+            'start_date' => '2027-01-21',
+        ]);
+        $this->assertDatabaseMissing('booking_request', [
+            'special_event_template_id' => $template->id,
+            'start_date' => '2027-12-21',
+        ]);
+        $this->assertDatabaseMissing('booking_request', [
+            'special_event_template_id' => $template->id,
+            'start_date' => '2028-12-21',
+        ]);
+
+        $template->refresh();
+        $this->assertSame(2027, (int) $template->start_year);
+        $this->assertSame(1, (int) $template->start_month);
+        $this->assertSame(21, (int) $template->start_day);
+        $this->assertSame([1], $template->resource_ids);
+
+        Carbon::setTestNow(Carbon::parse('2027-12-01 12:00:00', 'Asia/Manila'));
+        app(SpecialEventReservationSeeder::class)->run();
+
+        $this->assertDatabaseHas('booking_request', [
+            'special_event_template_id' => $template->id,
+            'resource_id' => 1,
+            'start_date' => '2028-01-21',
+        ]);
+        $this->assertDatabaseMissing('booking_request', [
+            'special_event_template_id' => $template->id,
+            'start_date' => '2028-12-21',
+        ]);
+    }
+
+    public function test_moving_only_part_of_an_annual_occurrence_keeps_its_schedule_unchanged(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-05 12:00:00', 'Asia/Manila'));
+        $template = SpecialEventTemplate::create([
+            'name' => 'Community Festival',
+            'start_year' => 2026,
+            'start_month' => 12,
+            'start_day' => 21,
+            'end_month' => 12,
+            'end_day' => 22,
+            'resource_ids' => [1],
+        ]);
+        $bookingId = $this->createSpecialEventBooking('2026-12-21', 1, (int) $template->id);
+        $this->createSpecialEventBooking('2026-12-22', 1, (int) $template->id);
+
+        $this->postJson('/api/admin/special-events/move', [
+            'source_year' => 2026,
+            'source_month' => 12,
+            'target_year' => 2027,
+            'target_month' => 1,
+            'template_ids' => [(int) $template->id],
+            'dates' => ['2026-12-21'],
+            'resolutions' => [],
+        ])
+            ->assertOk()
+            ->assertJsonPath('applied', true)
+            ->assertJsonPath('recurring_schedule_updated', false);
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $bookingId,
+            'start_date' => '2027-01-21',
+        ]);
+        $this->assertDatabaseHas('special_event_templates', [
+            'id' => $template->id,
+            'start_month' => 12,
+            'start_day' => 21,
+            'end_day' => 22,
+        ]);
+    }
+
     public function test_conflict_suggestions_are_nearest_first_and_avoid_other_default_slots(): void
     {
         $templateId = $this->createTemplate(10, 12);

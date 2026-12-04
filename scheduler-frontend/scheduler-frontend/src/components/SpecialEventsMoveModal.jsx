@@ -253,9 +253,15 @@ export default function SpecialEventsMoveModal({ open, onClose }) {
         resolutions,
       });
       const movedCount = response?.data?.summary?.total || 0;
+      const recurrenceMessage =
+        typeof response?.data?.recurring_schedule_updated === "boolean"
+          ? response.data.recurring_schedule_updated
+            ? " The annual schedule and future reservations were updated."
+            : " The recurring schedule was not changed for this move."
+          : "";
       window.dispatchEvent(new Event("bookingUpdated"));
       toastRef.current.success(
-        `Moved ${movedCount} special event reservation${movedCount === 1 ? "" : "s"}.`,
+        `Moved ${movedCount} special event reservation${movedCount === 1 ? "" : "s"}.${recurrenceMessage}`,
       );
       handleClose();
     } catch (applyError) {

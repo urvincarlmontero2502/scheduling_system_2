@@ -22,6 +22,7 @@ class SpecialEventMoveService
     public function __construct(
         private readonly BookingAvailabilityService $availability,
         private readonly ActivityLogger $activityLogger,
+        private readonly SpecialEventReservationSeeder $reservationSeeder,
     ) {}
 
     /**
@@ -478,6 +479,19 @@ class SpecialEventMoveService
                 ->lockForUpdate()
                 ->get(['booking_id', 'special_event_template_id'])
                 ->keyBy('booking_id');
+            $templateIds = $lockedBookings
+                ->pluck('special_event_template_id')
+                ->filter()
+                ->map(fn ($templateId): int => (int) $templateId)
+                ->unique()
+                ->values()
+                ->all();
+            $lockedTemplates = SpecialEventTemplate::query()
+                ->whereIn('id', $templateIds)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
 
             $freshPlan = $this->preview($input);
             if (
@@ -515,6 +529,13 @@ class SpecialEventMoveService
                     'Every reservation must have a free destination before the move can be applied.',
                 );
             }
+            $recurringScheduleChanges = $this->recurringScheduleChanges(
+                $resolvedPlan['items'],
+                $destinations,
+                $lockedBookings,
+                $lockedTemplates,
+                $selection['source_start'],
+            );
 
             $batchId = (string) Str::uuid();
             $moves = [];
@@ -557,6 +578,7 @@ class SpecialEventMoveService
             }
 
             DB::table('special_event_moves')->insert($moves);
+            $this->applyRecurringScheduleChanges($recurringScheduleChanges);
             $this->activityLogger->record(
                 $actor,
                 'special_event.moved',
@@ -580,8 +602,291 @@ class SpecialEventMoveService
                 ],
             );
 
-            return $this->withApplyStatus($resolvedPlan, true, null, $batchId);
+            $result = $this->withApplyStatus($resolvedPlan, true, null, $batchId);
+            if ($lockedBookings->contains(
+                fn (BookingRequest $booking): bool => $booking->special_event_template_id !== null,
+            )) {
+                $result['recurring_schedule_updated'] = $recurringScheduleChanges !== [];
+            }
+
+            return $result;
         });
+    }
+
+    /**
+     * Permanently shift a recurring template only when its complete occurrence moves together.
+     *
+     * @param  array<int, array<string, mixed>>  $items
+     * @param  array<int, array{resource_id: int, date: string}>  $destinations
+     * @param  Collection<int, BookingRequest>  $lockedBookings
+     * @param  Collection<int, SpecialEventTemplate>  $lockedTemplates
+     * @return array<int, array<string, mixed>>
+     */
+    private function recurringScheduleChanges(
+        array $items,
+        array $destinations,
+        Collection $lockedBookings,
+        Collection $lockedTemplates,
+        Carbon $sourceStart,
+    ): array {
+        $itemsByTemplate = [];
+        foreach ($items as $item) {
+            $booking = $lockedBookings->get((int) $item['booking_id']);
+            $templateId = (int) ($booking?->special_event_template_id ?? 0);
+            if ($templateId > 0) {
+                $itemsByTemplate[$templateId][] = $item;
+            }
+        }
+
+        $changes = [];
+        foreach ($itemsByTemplate as $templateId => $templateItems) {
+            /** @var SpecialEventTemplate|null $template */
+            $template = $lockedTemplates->get($templateId);
+            if ($template === null || $sourceStart->year < (int) $template->start_year) {
+                continue;
+            }
+
+            $oldStart = $this->annualTemplateDate(
+                $sourceStart->year,
+                (int) $template->start_month,
+                (int) $template->start_day,
+            );
+            $oldEnd = $this->annualTemplateDate(
+                $sourceStart->year,
+                (int) $template->end_month,
+                (int) $template->end_day,
+            );
+            if (
+                $oldStart->format('Y-m') !== $sourceStart->format('Y-m')
+                || $oldEnd->format('Y-m') !== $sourceStart->format('Y-m')
+            ) {
+                continue;
+            }
+
+            $expectedDates = [];
+            for ($date = $oldStart->copy(); $date->lte($oldEnd); $date->addDay()) {
+                $expectedDates[] = $date->toDateString();
+            }
+
+            $resourceIds = array_values(array_unique(array_map(
+                'intval',
+                $template->resource_ids ?? [],
+            )));
+            sort($resourceIds, SORT_NUMERIC);
+            if ($expectedDates === [] || $resourceIds === []) {
+                continue;
+            }
+
+            $occurrenceBookings = BookingRequest::query()
+                ->where('special_event_template_id', $templateId)
+                ->where('is_special_event', true)
+                ->where('status', 'confirmed')
+                ->whereNull('deleted_at')
+                ->whereIn('start_date', $expectedDates)
+                ->get(['booking_id', 'resource_id', 'start_date']);
+
+            $expectedSlots = [];
+            foreach ($expectedDates as $date) {
+                foreach ($resourceIds as $resourceId) {
+                    $expectedSlots[] = $resourceId.'|'.$date;
+                }
+            }
+            $actualSlots = $occurrenceBookings
+                ->map(fn (BookingRequest $booking): string => (int) $booking->resource_id
+                    .'|'.Carbon::parse($booking->start_date)->toDateString())
+                ->all();
+            sort($expectedSlots);
+            sort($actualSlots);
+            if ($actualSlots !== $expectedSlots) {
+                continue;
+            }
+
+            $occurrenceBookingIds = $occurrenceBookings
+                ->pluck('booking_id')
+                ->map(fn ($bookingId): int => (int) $bookingId)
+                ->sort()
+                ->values()
+                ->all();
+            $selectedBookingIds = array_map(
+                fn (array $item): int => (int) $item['booking_id'],
+                $templateItems,
+            );
+            sort($selectedBookingIds, SORT_NUMERIC);
+            if ($selectedBookingIds !== $occurrenceBookingIds) {
+                continue;
+            }
+
+            $destinationDateBySourceDate = [];
+            $destinationResourcesBySourceDate = [];
+            $isConsistent = true;
+            foreach ($templateItems as $item) {
+                $bookingId = (int) $item['booking_id'];
+                $sourceDate = Carbon::parse($item['original']['dates']['start_date'])->toDateString();
+                $destination = $destinations[$bookingId] ?? null;
+                if ($destination === null) {
+                    $isConsistent = false;
+                    break;
+                }
+
+                $destinationDate = Carbon::parse($destination['date'])->toDateString();
+                if (
+                    isset($destinationDateBySourceDate[$sourceDate])
+                    && $destinationDateBySourceDate[$sourceDate] !== $destinationDate
+                ) {
+                    $isConsistent = false;
+                    break;
+                }
+
+                $destinationDateBySourceDate[$sourceDate] = $destinationDate;
+                $destinationResourcesBySourceDate[$sourceDate][] = (int) $destination['resource_id'];
+            }
+
+            if (! $isConsistent) {
+                continue;
+            }
+
+            $newDates = [];
+            $newResourceIds = null;
+            foreach ($expectedDates as $sourceDate) {
+                if (! isset($destinationDateBySourceDate[$sourceDate])) {
+                    $isConsistent = false;
+                    break;
+                }
+
+                $dateResourceIds = array_values(array_unique(
+                    $destinationResourcesBySourceDate[$sourceDate],
+                ));
+                sort($dateResourceIds, SORT_NUMERIC);
+                if (
+                    count($dateResourceIds) !== count($resourceIds)
+                    || ($newResourceIds !== null && $newResourceIds !== $dateResourceIds)
+                ) {
+                    $isConsistent = false;
+                    break;
+                }
+
+                $newResourceIds ??= $dateResourceIds;
+                $newDates[] = $destinationDateBySourceDate[$sourceDate];
+            }
+
+            if (! $isConsistent || $newDates === []) {
+                continue;
+            }
+
+            $newStart = Carbon::parse($newDates[0], self::TIMEZONE);
+            foreach ($newDates as $offset => $newDate) {
+                if ($newDate !== $newStart->copy()->addDays($offset)->toDateString()) {
+                    $isConsistent = false;
+                    break;
+                }
+            }
+            $newEnd = Carbon::parse($newDates[count($newDates) - 1], self::TIMEZONE);
+            if (! $isConsistent || $newStart->year !== $newEnd->year) {
+                continue;
+            }
+
+            $newAttributes = [
+                'start_year' => $newStart->year,
+                'start_month' => $newStart->month,
+                'start_day' => $newStart->day,
+                'end_month' => $newEnd->month,
+                'end_day' => $newEnd->day,
+                'resource_ids' => $newResourceIds,
+            ];
+            $currentResourceIds = array_values(array_unique(array_map(
+                'intval',
+                $template->resource_ids ?? [],
+            )));
+            sort($currentResourceIds, SORT_NUMERIC);
+            if (
+                (int) $template->start_year === $newAttributes['start_year']
+                && (int) $template->start_month === $newAttributes['start_month']
+                && (int) $template->start_day === $newAttributes['start_day']
+                && (int) $template->end_month === $newAttributes['end_month']
+                && (int) $template->end_day === $newAttributes['end_day']
+                && $currentResourceIds === $newResourceIds
+            ) {
+                continue;
+            }
+
+            $changes[$templateId] = [
+                'template' => $template,
+                'attributes' => $newAttributes,
+                'booking_ids' => $occurrenceBookingIds,
+                'old_schedule' => [
+                    'start_year' => (int) $template->start_year,
+                    'start_month' => (int) $template->start_month,
+                    'start_day' => (int) $template->start_day,
+                    'end_month' => (int) $template->end_month,
+                    'end_day' => (int) $template->end_day,
+                ],
+            ];
+        }
+
+        return $changes;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $changes
+     */
+    private function applyRecurringScheduleChanges(array $changes): void
+    {
+        $today = Carbon::now(self::TIMEZONE)->toDateString();
+
+        foreach ($changes as $change) {
+            /** @var SpecialEventTemplate $template */
+            $template = $change['template'];
+            $template->forceFill($change['attributes'])->save();
+
+            $obsoleteBookingIds = DB::table('booking_request')
+                ->where('special_event_template_id', $template->id)
+                ->where('status', 'confirmed')
+                ->whereNull('deleted_at')
+                ->whereDate('start_date', '>=', $today)
+                ->get(['booking_id', 'start_date'])
+                ->filter(function (object $booking) use ($change): bool {
+                    if (in_array((int) $booking->booking_id, $change['booking_ids'], true)) {
+                        return false;
+                    }
+
+                    $date = Carbon::parse($booking->start_date);
+                    $monthDay = $date->month * 100 + $date->day;
+                    $oldStart = (int) $change['old_schedule']['start_month'] * 100
+                        + (int) $change['old_schedule']['start_day'];
+                    $oldEnd = (int) $change['old_schedule']['end_month'] * 100
+                        + (int) $change['old_schedule']['end_day'];
+
+                    return $date->year >= $change['old_schedule']['start_year']
+                        && $monthDay >= $oldStart
+                        && $monthDay <= $oldEnd;
+                })
+                ->pluck('booking_id')
+                ->map(fn ($bookingId): int => (int) $bookingId)
+                ->all();
+
+            if ($obsoleteBookingIds !== []) {
+                DB::table('booking_request')
+                    ->whereIn('booking_id', $obsoleteBookingIds)
+                    ->delete();
+            }
+
+            $this->reservationSeeder->syncTemplate($template, rejectConflicts: true);
+        }
+    }
+
+    private function annualTemplateDate(int $year, int $month, int $day): Carbon
+    {
+        $lastDay = Carbon::create($year, $month, 1, 0, 0, 0, self::TIMEZONE)->daysInMonth;
+
+        return Carbon::create(
+            $year,
+            $month,
+            min($day, $lastDay),
+            0,
+            0,
+            0,
+            self::TIMEZONE,
+        );
     }
 
     /**
