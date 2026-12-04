@@ -90,7 +90,7 @@ class BookingConflictDetectionTest extends TestCase
                 'name' => 'Emergency response',
                 'description' => 'Immediate emergency response.',
                 'tier' => 1,
-                'applies_to' => 'vehicle',
+                'applies_to' => 'facility',
                 'safety_score' => 5,
                 'mandated_score' => 5,
                 'time_sensitivity_score' => 5,
@@ -501,6 +501,7 @@ class BookingConflictDetectionTest extends TestCase
             ->json();
         $facilitySlugs = array_column($facilityCategories, 'slug');
         $vehicleSlugs = array_column($vehicleCategories, 'slug');
+        $vehicleNames = array_column($vehicleCategories, 'name');
         $publicFields = [
             'id',
             'slug',
@@ -523,9 +524,12 @@ class BookingConflictDetectionTest extends TestCase
             }
         }
 
+        $this->assertCount(11, $facilityCategories);
+        $this->assertCount(13, $vehicleCategories);
         $this->assertSame([
             'class-academic',
             'community-event',
+            'emergency-response',
             'emergency-safety-training',
             'gad-activity',
             'government-mandated-activity',
@@ -536,7 +540,6 @@ class BookingConflictDetectionTest extends TestCase
             'sports-recreation',
         ], $facilitySlugs);
         $this->assertSame([
-            'emergency-response',
             'emergency-response-transport',
             'gad-activity-transport',
             'health-welfare-outreach-transport',
@@ -551,6 +554,21 @@ class BookingConflictDetectionTest extends TestCase
             'vehicle-school-academic-trip',
             'vehicle-sports-team-transport',
         ], $vehicleSlugs);
+        $this->assertSame([
+            'Cargo / hauling (non-emergency)',
+            'Community event transport',
+            'Delegate / participant transport',
+            'Emergency medical transport',
+            'Emergency response transport',
+            'GAD activity transport',
+            'Health and welfare outreach transport',
+            'Official event transport',
+            'Official government travel',
+            'Relief goods / cargo delivery',
+            'School or academic trip',
+            'Sports team transport',
+            'Personal / other vehicle use',
+        ], $vehicleNames);
         $this->assertSame(
             ['facility'],
             array_values(array_unique(array_column($facilityCategories, 'applies_to')))
@@ -559,13 +577,106 @@ class BookingConflictDetectionTest extends TestCase
             ['vehicle'],
             array_values(array_unique(array_column($vehicleCategories, 'applies_to')))
         );
-        $emergencyResponse = collect($vehicleCategories)->firstWhere(
+        $emergencyResponse = collect($facilityCategories)->firstWhere(
             'slug',
             'emergency-response',
         );
         $this->assertNotNull($emergencyResponse);
         $this->assertSame(2, $emergencyResponse['id']);
+        $this->assertSame('facility', $emergencyResponse['applies_to']);
+        $this->assertNull(collect($vehicleCategories)->firstWhere('slug', 'emergency-response'));
         $this->assertSame([], array_intersect($facilitySlugs, $vehicleSlugs));
+    }
+
+    public function test_vehicle_category_backfill_is_idempotent_and_restores_emergency_response_to_facility(): void
+    {
+        $backfilledSlugs = [
+            'emergency-response-transport',
+            'gad-activity-transport',
+            'health-welfare-outreach-transport',
+            'official-event-transport',
+            'personal-other-vehicle-use',
+        ];
+        $expectedScores = [
+            'emergency-response-transport' => [
+                'tier' => 1,
+                'safety_score' => 5,
+                'mandated_score' => 5,
+                'time_sensitivity_score' => 5,
+                'people_affected_score' => 4,
+            ],
+            'gad-activity-transport' => [
+                'tier' => 2,
+                'safety_score' => 1,
+                'mandated_score' => 5,
+                'time_sensitivity_score' => 2,
+                'people_affected_score' => 4,
+            ],
+            'health-welfare-outreach-transport' => [
+                'tier' => 2,
+                'safety_score' => 4,
+                'mandated_score' => 2,
+                'time_sensitivity_score' => 2,
+                'people_affected_score' => 4,
+            ],
+            'official-event-transport' => [
+                'tier' => 3,
+                'safety_score' => 1,
+                'mandated_score' => 2,
+                'time_sensitivity_score' => 2,
+                'people_affected_score' => 3,
+            ],
+            'personal-other-vehicle-use' => [
+                'tier' => 4,
+                'safety_score' => 0,
+                'mandated_score' => 0,
+                'time_sensitivity_score' => 0,
+                'people_affected_score' => 0,
+            ],
+        ];
+
+        DB::table('priority_categories')
+            ->where('slug', 'emergency-response')
+            ->update(['applies_to' => 'vehicle']);
+        DB::table('priority_categories')->whereIn('slug', $backfilledSlugs)->delete();
+        $maximumExistingVehicleSortOrder = (int) DB::table('priority_categories')
+            ->where('applies_to', 'vehicle')
+            ->max('sort_order');
+        $migration = require database_path(
+            'migrations/2026_12_04_021511_backfill_vehicle_priority_categories_and_restore_emergency_response_facility.php'
+        );
+
+        $migration->up();
+        $migration->up();
+
+        $this->assertSame(24, DB::table('priority_categories')->count());
+        $this->assertSame(11, DB::table('priority_categories')->where('applies_to', 'facility')->count());
+        $this->assertSame(13, DB::table('priority_categories')->where('applies_to', 'vehicle')->count());
+        $this->assertSame(
+            1,
+            DB::table('priority_categories')->where('slug', 'emergency-response')->count()
+        );
+        $this->assertDatabaseHas('priority_categories', [
+            'id' => 2,
+            'slug' => 'emergency-response',
+            'name' => 'Emergency response',
+            'applies_to' => 'facility',
+        ]);
+
+        foreach (DB::table('priority_categories')->whereIn('slug', $backfilledSlugs)->get() as $category) {
+            $this->assertSame('vehicle', $category->applies_to);
+            $this->assertSame(1, $category->is_active);
+            $this->assertGreaterThan($maximumExistingVehicleSortOrder, $category->sort_order);
+        }
+
+        foreach ($expectedScores as $slug => $scores) {
+            $this->assertDatabaseHas('priority_categories', [
+                'slug' => $slug,
+                'applies_to' => 'vehicle',
+                'is_active' => true,
+                ...$scores,
+            ]);
+        }
     }
 
     public function test_admin_priority_category_endpoint_returns_facility_and_vehicle_categories_with_resource_type(): void
@@ -585,7 +696,7 @@ class BookingConflictDetectionTest extends TestCase
 
         $this->assertCount(24, $categories);
         $this->assertSame(
-            array_merge(array_fill(0, 10, 'facility'), array_fill(0, 14, 'vehicle')),
+            array_merge(array_fill(0, 11, 'facility'), array_fill(0, 13, 'vehicle')),
             $resourceTypes
         );
 
