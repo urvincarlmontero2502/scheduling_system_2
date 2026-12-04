@@ -616,8 +616,8 @@ export default function SpecialEventsMoveModal({ open, onClose }) {
                                   <p key={conflict.booking_id}>
                                     Conflicts with <strong>{conflict.name || "an existing booking"}</strong>
                                     {conflict.purpose ? ` — ${conflict.purpose}` : ""}
-                                    {conflict.priority_score != null
-                                      ? ` (priority ${conflict.priority_score})`
+                                    {conflict.priority_tier != null
+                                      ? ` (Tier ${conflict.priority_tier})`
                                       : ""}
                                   </p>
                                 ))}

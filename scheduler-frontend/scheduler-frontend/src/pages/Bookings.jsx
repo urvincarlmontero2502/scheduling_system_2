@@ -1203,7 +1203,7 @@ function BookingRequests() {
                           title={b.priority_category?.name || "Regular priority"}
                           className="shrink-0 rounded-full bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-700"
                         >
-                          {b.priority_category?.name || "Regular"} · {b.priority_score ?? 1}
+                          {b.priority_category?.name || "Purpose category"} · Tier {b.priority_tier ?? 4}
                         </span>
                       )}
                     </div>

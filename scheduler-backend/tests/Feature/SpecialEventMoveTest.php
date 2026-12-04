@@ -128,7 +128,7 @@ class SpecialEventMoveTest extends TestCase
             ->assertJsonPath('items.0.status', 'needs_review')
             ->assertJsonPath('items.0.reason', 'conflict')
             ->assertJsonPath('items.0.conflicts.0.name', 'External booking')
-            ->assertJsonPath('items.0.conflicts.0.priority_score', 4);
+            ->assertJsonPath('items.0.conflicts.0.priority_tier', 4);
 
         $sameResourceDates = collect($response->json('items.0.suggestions'))
             ->where('resource_id', 1)
@@ -458,6 +458,7 @@ class SpecialEventMoveTest extends TestCase
             $table->boolean('is_special_event');
             $table->unsignedBigInteger('special_event_template_id')->nullable();
             $table->integer('priority_score')->nullable();
+            $table->unsignedTinyInteger('priority_tier')->default(4);
             $table->timestamp('created_at')->nullable();
             $table->timestamp('updated_at')->nullable();
             $table->timestamp('deleted_at')->nullable();
@@ -558,6 +559,7 @@ class SpecialEventMoveTest extends TestCase
             'is_special_event' => $specialEvent,
             'special_event_template_id' => $templateId,
             'priority_score' => 4,
+            'priority_tier' => 4,
             'created_at' => now(),
         ], 'booking_id');
     }

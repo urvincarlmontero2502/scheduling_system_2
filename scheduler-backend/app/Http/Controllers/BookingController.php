@@ -91,12 +91,12 @@ class BookingController extends Controller
                 ->latest('booking_id')
                 ->get();
 
-            $formatted = $bookings->map(function ($b) {
+            $formatted = $bookings->map(function ($b) use ($user) {
                 $ownerName = $b->user?->full_name;
                 $displayName = $b->full_name ?: ($ownerName ?: '—');
                 $vehicles = $this->formatVehicles($b);
 
-                return [
+                $formatted = [
                     'id' => $b->booking_id,
                     'owner_user_id' => $b->user_id,
                     'submitted_by' => $b->user ? [
@@ -127,8 +127,6 @@ class BookingController extends Controller
                     'priority_category' => $b->priorityCategory ? [
                         'id' => $b->priorityCategory->id,
                         'name' => $b->priorityCategory->name,
-                        'tier' => $b->priorityCategory->tier,
-                        'weight' => $b->priorityCategory->weight,
                     ] : null,
                     'activity_title' => $b->activity_title,
                     'start_date' => Carbon::parse($b->start_date)->toDateString(),
@@ -143,13 +141,18 @@ class BookingController extends Controller
                     'is_special_event' => $b->is_special_event ?? false,
                     'attendees' => $b->attendees,
                     'priority' => $b->priority ?? 'normal',
-                    'priority_score' => (int) ($b->priority_score ?? 1),
                     'priority_decision' => $b->priority_decision,
                     'priority_alternatives' => $b->priorityAudits
                         ->whereIn('decision', ['displaced_to_pending', 'verified_conflict_unresolved'])
                         ->sortByDesc('created_at')
                         ->first()?->details['schedule_alternatives'] ?? [],
                 ];
+
+                if ($user->isApprover()) {
+                    $formatted['priority_tier'] = (int) ($b->priority_tier ?? 4);
+                }
+
+                return $formatted;
             });
 
             return response()->json($formatted);
@@ -658,6 +661,11 @@ class BookingController extends Controller
                     fn ($id) => $lockedResources->get($id)
                 );
                 $resource = $selectedResources->first();
+                $category = PriorityCategory::query()
+                    ->whereKey($category->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+                $priorityTier = (int) $category->tier;
 
                 if (isset($validated['resource_ids']) && $selectedResources->contains(
                     fn ($selectedResource) => strtolower($selectedResource->type) !== 'vehicle'
@@ -712,12 +720,11 @@ class BookingController extends Controller
                     $validated,
                     $resourceId,
                     $category,
+                    $priorityTier,
                     $priorityService,
                     $selectedResources,
                     $resource
                 ): BookingRequest {
-                    $priorityScore = $priorityService->scoreFor($category);
-
                     $booking = BookingRequest::create([
                         'user_id' => $user->user_id,
                         'resource_id' => $resourceId,
@@ -742,7 +749,7 @@ class BookingController extends Controller
                         'priority' => 'normal',
                         'priority_category_id' => $category->id,
                         'activity_title' => $validated['activity_title'] ?? null,
-                        'priority_score' => $priorityScore,
+                        'priority_tier' => $priorityTier,
                         'priority_decision' => $decision,
                     ]);
 
@@ -756,7 +763,7 @@ class BookingController extends Controller
                     $referenceId = 'JBG-'.date('Y').'-'.str_pad($booking->booking_id, 4, '0', STR_PAD_LEFT);
                     $booking->update(['reference_id' => $referenceId]);
                     $priorityService->recordDecision($booking, $decision, $user, [
-                        'priority_score' => $priorityScore,
+                        'priority_tier' => $priorityTier,
                     ]);
 
                     return $booking;
@@ -766,9 +773,8 @@ class BookingController extends Controller
                     $higherTierWins = true;
                     foreach ($conflicts as $conflict) {
                         $conflictingBooking = $conflict['booking'];
-                        $conflictingBooking->loadMissing('priorityCategory');
-                        $conflictingTier = $conflictingBooking->priorityCategory?->tier ?? 4;
-                        if ($category->tier >= $conflictingTier) {
+                        $conflictingTier = (int) ($conflictingBooking->priority_tier ?? 4);
+                        if ($priorityTier >= $conflictingTier) {
                             $higherTierWins = false;
                             break;
                         }
@@ -781,7 +787,7 @@ class BookingController extends Controller
                     $startsWithin24Hours = $requestedStart->lessThanOrEqualTo(
                         Carbon::now('Asia/Manila')->addHours(24)
                     );
-                    if (! $higherTierWins || ($startsWithin24Hours && $category->tier !== 1)) {
+                    if (! $higherTierWins || ($startsWithin24Hours && $priorityTier !== 1)) {
                         return [
                             'conflicts' => $conflicts,
                             'resources' => $lockedResources,

@@ -146,7 +146,6 @@ export default function BookingDetailModal({
   const destination = booking.destination || booking.travel_destination || "";
   const attendees = booking.attendees;
   const priorityCategory = booking.priority_category || null;
-  const priorityScore = Number(booking.priority_score ?? 1);
   const vehicleDetails = resourceType === "Vehicle"
     ? (Array.isArray(booking.vehicles) && booking.vehicles.length
         ? booking.vehicles
@@ -523,9 +522,8 @@ export default function BookingDetailModal({
                   <div>
                     <p className="text-xs text-slate-500">Priority</p>
                     <p className="mt-0.5 text-sm font-medium text-slate-800">
-                      {priorityScore > 1
-                        ? `Score ${priorityScore}${priorityCategory?.tier ? ` · Tier ${priorityCategory.tier}` : ""}`
-                        : `Regular priority · Score ${priorityScore}`}
+                      {priorityCategory?.name || "Purpose category"} · Tier{" "}
+                      {booking.priority_tier ?? 4}
                     </p>
                   </div>
                 </div>

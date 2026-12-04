@@ -420,6 +420,7 @@ class BookingConflictDetectionTest extends TestCase
             $table->unsignedBigInteger('priority_category_id')->nullable();
             $table->string('activity_title')->nullable();
             $table->unsignedTinyInteger('priority_score')->default(1);
+            $table->unsignedTinyInteger('priority_tier')->default(4);
             $table->string('priority_decision', 48)->default('regular_priority');
             $table->timestamp('deleted_at')->nullable();
         });
@@ -705,16 +706,16 @@ class BookingConflictDetectionTest extends TestCase
             $this->assertArrayNotHasKey('allows_document', $category);
             $this->assertArrayNotHasKey('requires_document', $category);
             $this->assertArrayHasKey('tier', $category);
-            $this->assertArrayHasKey('safety_score', $category);
-            $this->assertArrayHasKey('mandated_score', $category);
-            $this->assertArrayHasKey('time_sensitivity_score', $category);
-            $this->assertArrayHasKey('people_affected_score', $category);
-            $this->assertArrayHasKey('weight', $category);
+            $this->assertArrayNotHasKey('safety_score', $category);
+            $this->assertArrayNotHasKey('mandated_score', $category);
+            $this->assertArrayNotHasKey('time_sensitivity_score', $category);
+            $this->assertArrayNotHasKey('people_affected_score', $category);
+            $this->assertArrayNotHasKey('weight', $category);
             $this->assertArrayHasKey('sort_order', $category);
         }
     }
 
-    public function test_admin_bulk_priority_category_update_recalculates_once_and_logs_old_and_new_scores(): void
+    public function test_admin_bulk_priority_category_update_changes_tiers_and_preserves_booking_snapshots(): void
     {
         Sanctum::actingAs($this->createAdmin());
         $booking = $this->createBooking(
@@ -728,54 +729,60 @@ class BookingConflictDetectionTest extends TestCase
             ->where('booking_id', $booking->booking_id)
             ->update([
                 'priority_category_id' => 2,
-                'priority_score' => 1,
+                'priority_tier' => 1,
             ]);
-
-        $priorityService = \Mockery::mock(BookingPriorityService::class)->makePartial();
-        $priorityService->shouldReceive('recalculateAll')->once()->passthru();
-        $this->app->instance(BookingPriorityService::class, $priorityService);
 
         $this->putJson('/api/admin/priority-categories', [
             'categories' => [
-                [
-                    'id' => 2,
-                    'safety_score' => 4,
-                    'mandated_score' => 3,
-                    'time_sensitivity_score' => 2,
-                    'people_affected_score' => 1,
-                ],
-                [
-                    'id' => 5,
-                    'safety_score' => 3,
-                    'mandated_score' => 2,
-                    'time_sensitivity_score' => 1,
-                    'people_affected_score' => 4,
-                ],
+                ['id' => 2, 'tier' => 2],
+                ['id' => 3, 'tier' => 3],
             ],
         ])
             ->assertOk()
             ->assertJsonCount(2)
-            ->assertJsonPath('0.safety_score', 4)
-            ->assertJsonPath('1.people_affected_score', 4);
+            ->assertJsonPath('0.tier', 2)
+            ->assertJsonPath('1.tier', 3)
+            ->assertJsonMissingPath('0.safety_score')
+            ->assertJsonMissingPath('0.weight');
 
         $this->assertDatabaseHas('priority_categories', [
             'id' => 2,
-            'safety_score' => 4,
-            'mandated_score' => 3,
-            'time_sensitivity_score' => 2,
-            'people_affected_score' => 1,
+            'tier' => 2,
         ]);
         $this->assertDatabaseHas('priority_categories', [
-            'id' => 5,
-            'safety_score' => 3,
-            'mandated_score' => 2,
-            'time_sensitivity_score' => 1,
-            'people_affected_score' => 4,
+            'id' => 3,
+            'tier' => 3,
         ]);
         $this->assertDatabaseHas('booking_request', [
             'booking_id' => $booking->booking_id,
-            'priority_score' => 10,
+            'priority_tier' => 1,
+            'priority_score' => 1,
         ]);
+
+        Sanctum::actingAs($this->user);
+        $newBookingPayload = $this->bookingPayload(
+            '2026-11-05',
+            '2026-11-05',
+            '08:00',
+            '09:00',
+        );
+        $newBookingPayload['priority_category_id'] = 2;
+        $this->postJson('/api/bookings', $newBookingPayload)
+            ->assertCreated()
+            ->assertJsonMissingPath('priority_tier')
+            ->assertJsonMissingPath('priority_score');
+        $this->assertDatabaseHas('booking_request', [
+            'priority_category_id' => 2,
+            'priority_tier' => 2,
+        ]);
+
+        Sanctum::actingAs($this->createAdmin());
+        $this->getJson('/api/bookings')
+            ->assertOk()
+            ->assertJsonPath('0.priority_tier', 2)
+            ->assertJsonPath('1.priority_tier', 1)
+            ->assertJsonMissingPath('0.priority_category.tier')
+            ->assertJsonMissingPath('0.priority_score');
 
         $activityLog = DB::table('activity_logs')
             ->where('action', 'priority_category.bulk_updated')
@@ -785,88 +792,143 @@ class BookingConflictDetectionTest extends TestCase
         $this->assertSame([
             'category_id' => 2,
             'name' => 'Emergency response',
-            'old' => [
-                'safety_score' => 5,
-                'mandated_score' => 5,
-                'time_sensitivity_score' => 5,
-                'people_affected_score' => 4,
-            ],
-            'new' => [
-                'safety_score' => 4,
-                'mandated_score' => 3,
-                'time_sensitivity_score' => 2,
-                'people_affected_score' => 1,
-            ],
+            'old' => ['tier' => 1],
+            'new' => ['tier' => 2],
         ], $properties['categories'][0]);
     }
 
-    public function test_invalid_bulk_priority_category_score_changes_nothing(): void
+    public function test_invalid_bulk_priority_category_tier_changes_nothing(): void
     {
         Sanctum::actingAs($this->createAdmin());
 
         $this->putJson('/api/admin/priority-categories', [
             'categories' => [
-                [
-                    'id' => 2,
-                    'safety_score' => 4,
-                    'mandated_score' => 3,
-                    'time_sensitivity_score' => 2,
-                    'people_affected_score' => 1,
-                ],
-                [
-                    'id' => 5,
-                    'safety_score' => 6,
-                    'mandated_score' => 2,
-                    'time_sensitivity_score' => 1,
-                    'people_affected_score' => 4,
-                ],
+                ['id' => 2, 'tier' => 2],
+                ['id' => 3, 'tier' => 5],
             ],
         ])
             ->assertUnprocessable()
-            ->assertJsonValidationErrors(['categories.1.safety_score']);
+            ->assertJsonValidationErrors(['categories.1.tier']);
 
         $this->assertDatabaseHas('priority_categories', [
             'id' => 2,
-            'safety_score' => 5,
-            'mandated_score' => 5,
-            'time_sensitivity_score' => 5,
-            'people_affected_score' => 4,
+            'tier' => 1,
         ]);
         $this->assertDatabaseHas('priority_categories', [
-            'id' => 5,
-            'safety_score' => 0,
-            'mandated_score' => 0,
-            'time_sensitivity_score' => 0,
-            'people_affected_score' => 0,
+            'id' => 3,
+            'tier' => 2,
         ]);
         $this->assertDatabaseMissing('activity_logs', [
             'action' => 'priority_category.bulk_updated',
         ]);
     }
 
-    public function test_non_admin_cannot_bulk_update_priority_categories(): void
+    public function test_fallback_tier_change_is_rejected_atomically(): void
+    {
+        Sanctum::actingAs($this->createAdmin());
+
+        $this->putJson('/api/admin/priority-categories', [
+            'categories' => [
+                ['id' => 2, 'tier' => 2],
+                ['id' => 1, 'tier' => 3],
+            ],
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['categories']);
+
+        $this->assertDatabaseHas('priority_categories', ['id' => 1, 'tier' => 4]);
+        $this->assertDatabaseHas('priority_categories', ['id' => 2, 'tier' => 1]);
+        $this->assertDatabaseMissing('activity_logs', [
+            'action' => 'priority_category.bulk_updated',
+        ]);
+
+        $this->putJson('/api/admin/priority-categories', [
+            'categories' => [['id' => 6, 'tier' => 3]],
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['categories']);
+        $this->assertDatabaseHas('priority_categories', ['id' => 6, 'tier' => 4]);
+    }
+
+    public function test_single_category_tier_update_remains_available_to_super_admins(): void
+    {
+        Sanctum::actingAs($this->createAdmin());
+
+        $this->putJson('/api/admin/priority-categories/3', ['tier' => 4])
+            ->assertOk()
+            ->assertJsonPath('id', 3)
+            ->assertJsonPath('tier', 4)
+            ->assertJsonMissingPath('safety_score');
+
+        $this->assertDatabaseHas('priority_categories', ['id' => 3, 'tier' => 4]);
+    }
+
+    public function test_priority_tier_migration_backfills_bookings_from_their_current_category(): void
+    {
+        $categorizedBooking = $this->createBooking(
+            'pending',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00',
+        );
+        DB::table('booking_request')
+            ->where('booking_id', $categorizedBooking->booking_id)
+            ->update([
+                'priority_category_id' => 2,
+                'priority_score' => 18,
+            ]);
+        $uncategorizedBooking = $this->createBooking(
+            'pending',
+            '2026-11-03',
+            '2026-11-03',
+            '08:00',
+            '09:00',
+        );
+
+        Schema::table('booking_request', function (Blueprint $table) {
+            $table->dropColumn('priority_tier');
+        });
+
+        $migration = require database_path(
+            'migrations/2026_12_04_031000_add_priority_tier_to_booking_request_table.php'
+        );
+        $migration->up();
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $categorizedBooking->booking_id,
+            'priority_tier' => 1,
+            'priority_score' => 18,
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $uncategorizedBooking->booking_id,
+            'priority_tier' => 4,
+        ]);
+    }
+
+    public function test_only_super_admin_can_bulk_update_priority_categories(): void
     {
         Sanctum::actingAs($this->user);
 
         $this->putJson('/api/admin/priority-categories', [
-            'categories' => [
-                [
-                    'id' => 2,
-                    'safety_score' => 4,
-                    'mandated_score' => 3,
-                    'time_sensitivity_score' => 2,
-                    'people_affected_score' => 1,
-                ],
-            ],
+            'categories' => [['id' => 2, 'tier' => 2]],
         ])->assertForbidden();
 
         $this->assertDatabaseHas('priority_categories', [
             'id' => 2,
-            'safety_score' => 5,
-            'mandated_score' => 5,
-            'time_sensitivity_score' => 5,
-            'people_affected_score' => 4,
+            'tier' => 1,
         ]);
+
+        Sanctum::actingAs(User::create([
+            'full_name' => 'Barangay Admin',
+            'email' => 'barangay-admin@example.test',
+            'password_hash' => 'not-a-real-password',
+            'role' => 'barangay_admin',
+            'barangay' => 'Poblacion',
+        ]));
+        $this->putJson('/api/admin/priority-categories', [
+            'categories' => [['id' => 2, 'tier' => 2]],
+        ])->assertForbidden();
     }
 
     public function test_categories_endpoint_returns_422_when_resource_type_is_missing(): void
@@ -907,7 +969,8 @@ class BookingConflictDetectionTest extends TestCase
         ))
             ->assertCreated()
             ->assertJsonPath('priority_category_id', 1)
-            ->assertJsonPath('priority_score', 1);
+            ->assertJsonMissingPath('priority_tier')
+            ->assertJsonMissingPath('priority_score');
 
         $vehicle = Resource::create([
             'name' => 'Fallback Transport Van',
@@ -926,7 +989,8 @@ class BookingConflictDetectionTest extends TestCase
         $this->postJson('/api/bookings', $vehiclePayload)
             ->assertCreated()
             ->assertJsonPath('priority_category_id', 6)
-            ->assertJsonPath('priority_score', 1);
+            ->assertJsonMissingPath('priority_tier')
+            ->assertJsonMissingPath('priority_score');
     }
 
     public function test_facility_booking_returns_422_for_vehicle_only_category(): void
@@ -1349,6 +1413,7 @@ class BookingConflictDetectionTest extends TestCase
                 'attendees' => 25,
                 'priority' => 'high',
                 'priority_score' => 99,
+                'priority_tier' => 1,
             ],
         );
 
@@ -1360,7 +1425,8 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonPath('destination', 'Barangay Hall')
             ->assertJsonPath('attendees', 25)
             ->assertJsonPath('priority', 'normal')
-            ->assertJsonPath('priority_score', 1);
+            ->assertJsonMissingPath('priority_tier')
+            ->assertJsonMissingPath('priority_score');
 
         $this->assertDatabaseHas('booking_request', [
             'destination' => 'Barangay Hall',
@@ -1368,6 +1434,7 @@ class BookingConflictDetectionTest extends TestCase
             'attendees' => 25,
             'priority' => 'normal',
             'activity_title' => 'Material delivery',
+            'priority_tier' => 4,
         ]);
 
         $this->getJson('/api/bookings')
@@ -1382,10 +1449,12 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonPath('0.attendees', 25)
             ->assertJsonPath('0.priority', 'normal')
             ->assertJsonPath('0.priority_category.name', 'Personal/other')
-            ->assertJsonPath('0.priority_score', 1);
+            ->assertJsonMissingPath('0.priority_tier')
+            ->assertJsonMissingPath('0.priority_score')
+            ->assertJsonMissingPath('0.priority_category.tier');
     }
 
-    public function test_high_tier_booking_uses_its_category_score_without_document_review(): void
+    public function test_new_booking_snapshots_its_category_tier_without_exposing_it_to_the_requester(): void
     {
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['priority_category_id'] = 8;
@@ -1393,12 +1462,13 @@ class BookingConflictDetectionTest extends TestCase
         $this->postJson('/api/bookings', $payload)
             ->assertCreated()
             ->assertJsonPath('status', 'confirmed')
-            ->assertJsonPath('priority_score', 18);
+            ->assertJsonMissingPath('priority_tier')
+            ->assertJsonMissingPath('priority_score');
 
         $booking = DB::table('booking_request')->first();
         $this->assertDatabaseHas('booking_request', [
             'booking_id' => $booking->booking_id,
-            'priority_score' => 18,
+            'priority_tier' => 1,
         ]);
     }
 
@@ -1429,19 +1499,28 @@ class BookingConflictDetectionTest extends TestCase
             '08:00',
             '11:00'
         );
+        $existingBooking->update([
+            'priority_category_id' => 5,
+            'priority_tier' => 3,
+        ]);
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['priority_category_id'] = 8;
 
         $this->postJson('/api/bookings', $payload)
             ->assertCreated()
             ->assertJsonPath('status', 'confirmed')
-            ->assertJsonPath('priority_score', 18)
+            ->assertJsonMissingPath('priority_tier')
             ->assertJsonPath('priority_decision', 'higher_tier_priority_bump');
 
         $this->assertDatabaseHas('booking_request', [
             'booking_id' => $existingBooking->booking_id,
             'status' => 'pending',
+            'priority_tier' => 3,
             'priority_decision' => 'displaced_by_higher_tier_booking',
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'priority_category_id' => 8,
+            'priority_tier' => 1,
         ]);
         $this->assertDatabaseHas('booking_priority_audits', [
             'booking_id' => $existingBooking->booking_id,
@@ -1462,9 +1541,12 @@ class BookingConflictDetectionTest extends TestCase
             '08:00',
             '11:00'
         );
-        $existingBooking->update(['priority_category_id' => 8]);
+        $existingBooking->update([
+            'priority_category_id' => 8,
+            'priority_tier' => 1,
+        ]);
         $payload = $this->bookingPayload('2026-11-03', '2026-11-03', '08:00', '11:00');
-        $payload['priority_category_id'] = 3;
+        $payload['priority_category_id'] = 5;
 
         $this->postJson('/api/bookings', $payload)
             ->assertConflict()
@@ -1486,9 +1568,12 @@ class BookingConflictDetectionTest extends TestCase
             '08:00',
             '11:00'
         );
-        $existingBooking->update(['priority_category_id' => 8]);
+        $existingBooking->update([
+            'priority_category_id' => 2,
+            'priority_tier' => 3,
+        ]);
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
-        $payload['priority_category_id'] = 8;
+        $payload['priority_category_id'] = 5;
 
         $this->postJson('/api/bookings', $payload)
             ->assertConflict()
