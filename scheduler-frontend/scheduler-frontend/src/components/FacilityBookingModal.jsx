@@ -1644,8 +1644,6 @@ export default function FacilityBookingModal({
               setReallocationNotice("");
             }
           }}
-          reason={specialEventOverrideReason}
-          onReasonChange={setSpecialEventOverrideReason}
           notice={reallocationNotice}
           submitting={submitting || refreshingReallocation}
         />

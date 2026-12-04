@@ -1651,8 +1651,6 @@ export default function VehicleBookingModal({
               setReallocationNotice("");
             }
           }}
-          reason={specialEventOverrideReason}
-          onReasonChange={setSpecialEventOverrideReason}
           notice={reallocationNotice}
           submitting={submitting || refreshingReallocation}
         />

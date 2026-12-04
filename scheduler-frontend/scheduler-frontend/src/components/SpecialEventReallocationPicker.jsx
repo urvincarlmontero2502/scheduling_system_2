@@ -29,8 +29,6 @@ export default function SpecialEventReallocationPicker({
   onMonthChange,
   onConfirm,
   onBack,
-  reason,
-  onReasonChange,
   notice = "",
   submitting = false,
 }) {
@@ -40,7 +38,6 @@ export default function SpecialEventReallocationPicker({
     selections,
     resources,
   );
-  const hasReason = Boolean(reason?.trim());
   const title =
     events.length === 1
       ? `Move the special event '${events[0].name}'`
@@ -196,18 +193,6 @@ export default function SpecialEventReallocationPicker({
             })}
           </div>
 
-          <label className="mt-4 block text-xs font-medium text-ink">
-            Reason for moving the special event
-            <textarea
-              required
-              maxLength={200}
-              rows={2}
-              value={reason}
-              onChange={(event) => onReasonChange(event.target.value)}
-              disabled={submitting}
-              className="mt-1 block w-full resize-y rounded-md border border-line px-3 py-2 text-sm outline-none focus:border-brand"
-            />
-          </label>
         </div>
 
         <footer className="flex justify-end gap-2 border-t border-gray-200 px-5 py-3">
@@ -222,7 +207,7 @@ export default function SpecialEventReallocationPicker({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={!canConfirm || !hasReason || submitting}
+            disabled={!canConfirm || submitting}
             className="rounded-md bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
           >
             {submitting ? "Confirming..." : "Confirm"}
