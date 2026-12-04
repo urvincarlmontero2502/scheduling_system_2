@@ -138,18 +138,9 @@ class BookingAvailabilityService
         ?string $startTime,
         ?string $endTime,
     ): ?array {
-        $blocked = $resource->blockedPeriods()
-            ->whereDate('start_date', '<=', $endDate)
-            ->whereDate('end_date', '>=', $startDate)
-            ->first();
-
-        if ($blocked) {
-            return [
-                'reason' => 'blocked_date',
-                'message' => $blocked->reason
-                    ? "The resource is unavailable during the selected dates: {$blocked->reason}"
-                    : 'The resource is unavailable during the selected dates.',
-            ];
+        $blockedPeriodRestriction = $this->blockedPeriodRestriction($resource, $startDate, $endDate);
+        if ($blockedPeriodRestriction !== null) {
+            return $blockedPeriodRestriction;
         }
 
         $start = Carbon::parse($startDate)->startOfDay();
@@ -183,6 +174,33 @@ class BookingAvailabilityService
         }
 
         return null;
+    }
+
+    /**
+     * Return a blocked-date restriction without applying operating hours.
+     *
+     * @return array{reason: string, message: string}|null
+     */
+    public function blockedPeriodRestriction(
+        Resource $resource,
+        string $startDate,
+        string $endDate,
+    ): ?array {
+        $blocked = $resource->blockedPeriods()
+            ->whereDate('start_date', '<=', $endDate)
+            ->whereDate('end_date', '>=', $startDate)
+            ->first();
+
+        if (! $blocked) {
+            return null;
+        }
+
+        return [
+            'reason' => 'blocked_date',
+            'message' => $blocked->reason
+                ? "The resource is unavailable during the selected dates: {$blocked->reason}"
+                : 'The resource is unavailable during the selected dates.',
+        ];
     }
 
     /**

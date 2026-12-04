@@ -5,10 +5,12 @@ namespace App\Services;
 use App\Mail\BookingPriorityEventUpdate;
 use App\Models\BookingRequest;
 use App\Models\Notification;
+use App\Models\PriorityCategory;
 use App\Models\Resource;
 use App\Models\User;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
+use Carbon\CarbonPeriod;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -21,6 +23,8 @@ class PriorityEventApplier
         private readonly PriorityEventPlanner $planner,
         private readonly ActivityLogger $activityLogger,
         private readonly BrevoSmsSender $smsSender,
+        private readonly BookingAvailabilityService $availability,
+        private readonly BookingPriorityService $bookingPriorityService,
     ) {}
 
     /**
@@ -361,6 +365,561 @@ class PriorityEventApplier
         $this->sendSms($smsNotifications);
 
         return $result;
+    }
+
+    /**
+     * Move conflicting special events and create the super-admin's booking atomically.
+     *
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    public function applyBookingOverride(User $actor, array $input, array $resourceIds): array
+    {
+        $reason = trim((string) ($input['special_event_override_reason'] ?? ''));
+        if ($reason === '') {
+            throw ValidationException::withMessages([
+                'special_event_override_reason' => ['A short reason is required when booking over a special event.'],
+            ]);
+        }
+
+        $resourceIds = array_values(array_map('intval', $resourceIds));
+        $newBookingSlot = [
+            'resource_ids' => $resourceIds,
+            'start_date' => $input['start_date'],
+            'end_date' => $input['end_date'],
+            'start_time' => $input['start_time'] ?? null,
+            'end_time' => $input['end_time'] ?? null,
+        ];
+        $requestedChoices = $input['special_event_relocations'] ?? [];
+        $initialBookings = $this->confirmedBookingConflicts($newBookingSlot);
+        $initialBookingIds = $this->bookingIds($initialBookings);
+        $choiceIds = collect($requestedChoices)
+            ->pluck('booking_id')
+            ->map(fn ($id): int => (int) $id)
+            ->sort()
+            ->values()
+            ->all();
+
+        if (
+            ! $this->areMovableSpecialEvents($initialBookings)
+            || $initialBookingIds !== $choiceIds
+        ) {
+            return $this->bookingOverrideNotApplied(
+                'The affected reservations changed. Review the refreshed special-event suggestions before confirming.',
+            );
+        }
+
+        $originalResourceIdsByBooking = [];
+        $resourceIdsToLock = $resourceIds;
+        foreach ($initialBookings as $booking) {
+            $originalResourceIdsByBooking[(int) $booking->booking_id] = $this->bookingResourceIds($booking);
+            $resourceIdsToLock = [
+                ...$resourceIdsToLock,
+                ...$originalResourceIdsByBooking[(int) $booking->booking_id],
+            ];
+        }
+        foreach ($requestedChoices as $choice) {
+            $resourceIdsToLock = [
+                ...$resourceIdsToLock,
+                ...array_map('intval', $choice['resource_ids']),
+            ];
+        }
+        $resourceIdsToLock = array_values(array_unique(array_map('intval', $resourceIdsToLock)));
+        sort($resourceIdsToLock);
+
+        $result = DB::transaction(function () use (
+            $actor,
+            $input,
+            $reason,
+            $resourceIds,
+            $resourceIdsToLock,
+            $newBookingSlot,
+            $initialBookingIds,
+            $originalResourceIdsByBooking,
+            $requestedChoices,
+        ): array {
+            $lockedResources = Resource::withTrashed()
+                ->whereIn('resource_id', $resourceIdsToLock)
+                ->orderBy('resource_id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('resource_id');
+
+            if ($lockedResources->count() !== count($resourceIdsToLock)) {
+                return $this->bookingOverrideNotApplied(
+                    'A resource is no longer available. Review the refreshed special-event suggestions before confirming.',
+                );
+            }
+
+            $lockedBookings = BookingRequest::query()
+                ->whereIn('booking_id', $initialBookingIds)
+                ->with('vehicles')
+                ->orderBy('booking_id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('booking_id');
+            $freshConflicts = $this->confirmedBookingConflicts($newBookingSlot);
+            $freshBookingIds = $this->bookingIds($freshConflicts);
+
+            if (
+                $lockedBookings->count() !== count($initialBookingIds)
+                || $freshBookingIds !== $initialBookingIds
+                || ! $this->areMovableSpecialEvents($freshConflicts)
+            ) {
+                return $this->bookingOverrideNotApplied(
+                    'The affected reservations changed. Review the refreshed special-event suggestions before confirming.',
+                );
+            }
+
+            $specialEvents = $lockedBookings->sortKeys()->values();
+            foreach ($specialEvents as $booking) {
+                if (
+                    $this->bookingResourceIds($booking)
+                    !== ($originalResourceIdsByBooking[(int) $booking->booking_id] ?? [])
+                ) {
+                    return $this->bookingOverrideNotApplied(
+                        'A special event moved while this request was being prepared. Review the refreshed suggestions before confirming.',
+                    );
+                }
+            }
+
+            $category = PriorityCategory::query()
+                ->whereKey($input['priority_category_id'])
+                ->lockForUpdate()
+                ->first();
+            if (! $category || ! $category->is_active) {
+                throw ValidationException::withMessages([
+                    'priority_category_id' => ['Select an active purpose category.'],
+                ]);
+            }
+
+            $selectedResources = collect($resourceIds)->map(
+                fn (int $resourceId): ?Resource => $lockedResources->get($resourceId)
+            );
+            if (
+                $selectedResources->contains(fn (?Resource $resource): bool => $resource === null)
+                || $selectedResources->contains(fn (Resource $resource): bool => $resource->status !== 'available')
+            ) {
+                return $this->bookingOverrideNotApplied(
+                    'A selected resource is no longer available. Review the refreshed suggestions before confirming.',
+                );
+            }
+            if ($selectedResources->contains(
+                fn (Resource $resource): bool => strtolower($resource->type) !== $category->applies_to
+            )) {
+                throw ValidationException::withMessages([
+                    'priority_category_id' => ['The selected purpose category does not apply to every selected resource.'],
+                ]);
+            }
+
+            foreach ($selectedResources as $resource) {
+                if ($this->availability->scheduleRestriction(
+                    $resource,
+                    $newBookingSlot['start_date'],
+                    $newBookingSlot['end_date'],
+                    $newBookingSlot['start_time'],
+                    $newBookingSlot['end_time'],
+                ) !== null) {
+                    return $this->bookingOverrideNotApplied(
+                        'The new booking is no longer available at the selected time. Review the refreshed suggestions before confirming.',
+                    );
+                }
+            }
+
+            $choicesByBookingId = collect($requestedChoices)
+                ->keyBy(fn (array $choice): int => (int) $choice['booking_id']);
+            $placements = [];
+            foreach ($specialEvents as $booking) {
+                $bookingId = (int) $booking->booking_id;
+                $choice = $choicesByBookingId->get($bookingId);
+                if (! is_array($choice)) {
+                    return $this->bookingOverrideNotApplied(
+                        'A selection is missing. Review the refreshed special-event suggestions before confirming.',
+                    );
+                }
+                $normalizedChoice = $this->normalizeResolution($choice);
+                $candidates = $this->planner->specialEventCandidates(
+                    $booking,
+                    $newBookingSlot,
+                    $initialBookingIds,
+                );
+                $placement = collect($candidates)->first(
+                    fn (array $candidate): bool => $this->normalizeResolution($candidate) === $normalizedChoice,
+                );
+
+                if ($placement === null) {
+                    return $this->bookingOverrideNotApplied(
+                        'A selected placement is no longer available. Review the refreshed special-event suggestions before confirming.',
+                    );
+                }
+
+                $placements[$bookingId] = $placement;
+            }
+
+            if ($this->placementsConflict($placements)) {
+                return $this->bookingOverrideNotApplied(
+                    'The selected special-event placements overlap. Choose a different set of suggestions.',
+                );
+            }
+
+            $primaryResource = $selectedResources->first();
+            $batchId = (string) Str::uuid();
+            DB::table('priority_event_batches')->insert([
+                'batch_id' => $batchId,
+                'created_by' => $actor->user_id,
+                'reason' => $reason,
+                'mode' => 'booking_override',
+                'resource_ids' => json_encode($resourceIds, JSON_THROW_ON_ERROR),
+                'start_date' => $newBookingSlot['start_date'],
+                'end_date' => $newBookingSlot['end_date'],
+                'start_time' => $newBookingSlot['start_time'] ?? '00:00:00',
+                'end_time' => $newBookingSlot['end_time'] ?? '23:59:59',
+                'status' => 'applied',
+                'moves' => json_encode([], JSON_THROW_ON_ERROR),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            $moveRecords = [];
+            $emailNotifications = [];
+            $smsNotifications = [];
+            foreach ($specialEvents as $booking) {
+                $bookingId = (int) $booking->booking_id;
+                $before = $this->bookingSnapshot($booking);
+                $placement = $placements[$bookingId];
+                $affectedSegment = $this->planner->affectedSpecialEventSegment($booking, $newBookingSlot);
+                $fragmentBookingIds = $this->preserveUnaffectedSpecialEventDates(
+                    $booking,
+                    $affectedSegment,
+                );
+                $this->applyPlacement($booking, $placement);
+                $booking->refresh()->load(['resource', 'vehicles', 'user']);
+                $resourceNames = $booking->vehicles->pluck('name')->all();
+                if ($resourceNames === []) {
+                    $resourceNames = [$booking->resource?->name ?? 'Unknown Resource'];
+                }
+
+                $message = sprintf(
+                    'Your special event "%s" was relocated to %s for the super-admin booking: %s.',
+                    $booking->activity_title ?: $booking->full_name,
+                    implode(', ', $resourceNames).' on '.$this->scheduleLabel($booking),
+                    $reason,
+                );
+                $this->notifyRequester($booking, 'SPECIAL_EVENT_RELOCATED', 'Special event relocated', $message);
+                $this->notifyAdminsOfSpecialEventRelocation($booking, $message);
+                $emailNotifications[] = [
+                    'booking_id' => $bookingId,
+                    'message' => $message,
+                    'unplaced' => false,
+                ];
+                $smsNotifications[] = [
+                    'booking_id' => $bookingId,
+                    'message' => $message,
+                ];
+
+                $moveRecords[] = [
+                    'type' => 'booking_override_special_event',
+                    'booking_id' => $bookingId,
+                    'status' => 'moved',
+                    'before' => $before,
+                    'after' => $this->bookingSnapshot($booking),
+                    'fragment_booking_ids' => $fragmentBookingIds,
+                ];
+                foreach ($fragmentBookingIds as $fragmentBookingId) {
+                    $fragment = BookingRequest::query()
+                        ->with(['resource', 'vehicles'])
+                        ->findOrFail($fragmentBookingId);
+                    $moveRecords[] = [
+                        'type' => 'booking_override_event_fragment',
+                        'booking_id' => $fragmentBookingId,
+                        'status' => 'created',
+                        'parent_booking_id' => $bookingId,
+                        'after' => $this->bookingSnapshot($fragment),
+                    ];
+                }
+
+                $this->recordAnnualSpecialEventMove(
+                    $booking,
+                    $before,
+                    $affectedSegment,
+                    $placement,
+                    $batchId,
+                    $actor,
+                );
+            }
+
+            $newBooking = BookingRequest::create([
+                'user_id' => $actor->user_id,
+                'resource_id' => $primaryResource->resource_id,
+                'full_name' => $input['full_name'] ?? $actor->full_name,
+                'purpose' => $category->name,
+                'destination' => $input['destination'] ?? null,
+                'price_per_day' => $primaryResource->type === 'facility' ? $primaryResource->price_per_day : null,
+                'price_per_hour' => $primaryResource->type === 'vehicle' ? $primaryResource->price_per_hour : null,
+                'start_date' => $newBookingSlot['start_date'],
+                'end_date' => $newBookingSlot['end_date'],
+                'start_time' => $newBookingSlot['start_time'],
+                'end_time' => $newBookingSlot['end_time'],
+                'cell_number' => $input['cell_number'] ?? null,
+                'address' => $input['address'] ?? null,
+                'email' => ($input['email'] ?? null) ?: ($actor->email ?? 'N/A'),
+                'status' => 'confirmed',
+                'attendees' => $input['attendees'] ?? null,
+                'priority' => 'normal',
+                'priority_category_id' => $category->id,
+                'activity_title' => $input['activity_title'] ?? null,
+                'priority_tier' => (int) $category->tier,
+                'priority_decision' => 'special_event_override_confirmed',
+                'priority_event_batch_id' => $batchId,
+            ]);
+
+            if (strtolower($primaryResource->type) === 'vehicle') {
+                $vehicleRates = $selectedResources->mapWithKeys(fn (Resource $vehicle): array => [
+                    $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
+                ])->all();
+                $newBooking->vehicles()->sync($vehicleRates);
+            }
+
+            $referenceId = 'JBG-'.date('Y').'-'.str_pad((string) $newBooking->booking_id, 4, '0', STR_PAD_LEFT);
+            $newBooking->update(['reference_id' => $referenceId]);
+            $this->bookingPriorityService->recordDecision(
+                $newBooking,
+                'special_event_override_confirmed',
+                $actor,
+                [
+                    'priority_tier' => (int) $category->tier,
+                    'reason' => $reason,
+                    'batch_id' => $batchId,
+                ],
+            );
+            $newBooking->load(['resource', 'user', 'vehicles']);
+            $moveRecords[] = [
+                'type' => 'booking_override_booking',
+                'booking_id' => (int) $newBooking->booking_id,
+                'status' => 'created',
+                'after' => $this->bookingSnapshot($newBooking),
+            ];
+
+            DB::table('priority_event_batches')
+                ->where('batch_id', $batchId)
+                ->update([
+                    'moves' => json_encode($moveRecords, JSON_THROW_ON_ERROR),
+                    'updated_at' => now(),
+                ]);
+            $this->activityLogger->record(
+                $actor,
+                'booking.special_event_override.applied',
+                sprintf(
+                    'Confirmed booking #%d by relocating %d special event(s): %s.',
+                    $newBooking->booking_id,
+                    count($specialEvents),
+                    $reason,
+                ),
+                'priority_event_batch',
+                $batchId,
+                [
+                    'batch_id' => $batchId,
+                    'booking_id' => (int) $newBooking->booking_id,
+                    'reason' => $reason,
+                    'relocated_booking_ids' => $initialBookingIds,
+                    'resource_ids' => $resourceIds,
+                ],
+            );
+
+            return [
+                'applied' => true,
+                'batch_id' => $batchId,
+                'booking' => $newBooking,
+                'resources' => $selectedResources,
+                'moves' => $moveRecords,
+                '_email_notifications' => $emailNotifications,
+                '_sms_notifications' => $smsNotifications,
+            ];
+        });
+
+        if (! ($result['applied'] ?? false)) {
+            return $result;
+        }
+
+        $emailNotifications = $result['_email_notifications'] ?? [];
+        $smsNotifications = $result['_sms_notifications'] ?? [];
+        unset($result['_email_notifications'], $result['_sms_notifications']);
+        $this->sendEmails($emailNotifications);
+        $this->sendSms($smsNotifications);
+
+        return $result;
+    }
+
+    /**
+     * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $slot
+     * @return array<int, BookingRequest>
+     */
+    private function confirmedBookingConflicts(array $slot): array
+    {
+        $conflicts = collect();
+        foreach ($slot['resource_ids'] as $resourceId) {
+            $conflicts = $conflicts->merge($this->availability->findConfirmedConflicts(
+                (int) $resourceId,
+                $slot['start_date'],
+                $slot['end_date'],
+                $slot['start_time'],
+                $slot['end_time'],
+            ));
+        }
+
+        return $conflicts
+            ->unique('booking_id')
+            ->sortBy(fn (BookingRequest $booking): int => (int) $booking->booking_id)
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @param  array<int, BookingRequest>  $bookings
+     * @return array<int>
+     */
+    private function bookingIds(array $bookings): array
+    {
+        $bookingIds = array_map(fn (BookingRequest $booking): int => (int) $booking->booking_id, $bookings);
+        sort($bookingIds);
+
+        return $bookingIds;
+    }
+
+    /**
+     * @param  array<int, BookingRequest>  $bookings
+     */
+    private function areMovableSpecialEvents(array $bookings): bool
+    {
+        return $bookings !== [] && collect($bookings)->every(
+            fn (BookingRequest $booking): bool => $booking->is_special_event
+                && $booking->priority_event_batch_id === null
+                && $booking->priority_decision !== 'priority_event_reserved',
+        );
+    }
+
+    /**
+     * @return array{applied: false, stale: true, message: string}
+     */
+    private function bookingOverrideNotApplied(string $message): array
+    {
+        return [
+            'applied' => false,
+            'stale' => true,
+            'message' => $message,
+        ];
+    }
+
+    /**
+     * Record every template day so annual seeding preserves the moved reservation.
+     *
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $placement
+     */
+    private function recordAnnualSpecialEventMove(
+        BookingRequest $booking,
+        array $before,
+        array $affectedSegment,
+        array $placement,
+        string $batchId,
+        User $actor,
+    ): void {
+        $templateId = $booking->special_event_template_id;
+        if ($templateId === null) {
+            return;
+        }
+
+        $originalResourceIds = $before['resource_ids'];
+        $newResourceIds = $placement['resource_ids'];
+        if (count($originalResourceIds) !== count($newResourceIds)) {
+            throw new \RuntimeException('A special-event relocation must preserve its resource count.');
+        }
+
+        $originalStart = Carbon::parse($affectedSegment['start_date']);
+        $originalEnd = Carbon::parse($affectedSegment['end_date']);
+        $destinationStart = Carbon::parse($placement['start_date']);
+        $moves = [];
+        foreach ($originalResourceIds as $index => $originalResourceId) {
+            foreach (CarbonPeriod::create($originalStart, $originalEnd) as $date) {
+                $dayOffset = (int) $originalStart->diffInDays($date);
+                $moves[] = [
+                    'batch_id' => $batchId,
+                    'booking_id' => $booking->booking_id,
+                    'template_id' => $templateId,
+                    'original_resource_id' => $originalResourceId,
+                    'original_date' => $date->toDateString(),
+                    'new_resource_id' => $newResourceIds[$index],
+                    'new_date' => $destinationStart->copy()->addDays($dayOffset)->toDateString(),
+                    'moved_by' => $actor->user_id,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ];
+            }
+        }
+
+        DB::table('special_event_moves')->insert($moves);
+    }
+
+    /**
+     * Keep each unaffected date of a multi-day special event as its own booking.
+     *
+     * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $affectedSegment
+     * @return array<int>
+     */
+    private function preserveUnaffectedSpecialEventDates(
+        BookingRequest $booking,
+        array $affectedSegment,
+    ): array {
+        $booking->loadMissing('vehicles');
+        $vehicleRates = $booking->vehicles
+            ->mapWithKeys(fn (Resource $vehicle): array => [
+                (int) $vehicle->resource_id => ['price_per_hour' => $vehicle->pivot->price_per_hour],
+            ])
+            ->all();
+        $fragmentBookingIds = [];
+
+        foreach (CarbonPeriod::create(
+            Carbon::parse($booking->start_date),
+            Carbon::parse($booking->end_date),
+        ) as $date) {
+            $dateString = $date->toDateString();
+            if (
+                $dateString >= $affectedSegment['start_date']
+                && $dateString <= $affectedSegment['end_date']
+            ) {
+                continue;
+            }
+
+            $fragment = $booking->replicate(['reference_id']);
+            $fragment->forceFill([
+                'start_date' => $dateString,
+                'end_date' => $dateString,
+                'reference_id' => null,
+                'priority_event_batch_id' => null,
+            ])->save();
+            if ($vehicleRates !== []) {
+                $fragment->vehicles()->sync($vehicleRates);
+            }
+
+            $fragmentBookingIds[] = (int) $fragment->booking_id;
+        }
+
+        return $fragmentBookingIds;
+    }
+
+    private function notifyAdminsOfSpecialEventRelocation(BookingRequest $booking, string $message): void
+    {
+        foreach (User::query()->where('role', 'admin')->get(['user_id']) as $admin) {
+            Notification::create([
+                'booking_id' => $booking->booking_id,
+                'user_id' => $admin->user_id,
+                'type' => 'SPECIAL_EVENT_RELOCATED',
+                'title' => 'Special event relocated',
+                'message' => $message,
+                'is_read' => false,
+                'created_at' => now(),
+            ]);
+        }
     }
 
     /**
