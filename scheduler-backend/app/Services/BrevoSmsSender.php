@@ -14,6 +14,23 @@ class BrevoSmsSender
 
     public function sendBookingReminder(BookingRequest $booking): void
     {
+        $date = Carbon::parse($booking->start_date)->format('M j, Y');
+        $time = $booking->start_time && $booking->end_time
+            ? ' at '.substr($booking->start_time, 0, 5)
+            : '';
+        $reference = $booking->reference_id ? ' Ref '.$booking->reference_id.'.' : '';
+        $content = "Jabonga Scheduler: Reminder: your booking starts on {$date}{$time}.{$reference}";
+
+        $this->send($booking, $content, 'booking-reminder');
+    }
+
+    public function sendBookingUpdate(BookingRequest $booking, string $message): void
+    {
+        $this->send($booking, 'Jabonga Scheduler: '.$message, 'booking-update');
+    }
+
+    private function send(BookingRequest $booking, string $content, string $tag): void
+    {
         $apiKey = config('services.brevo.key');
         $sender = config('services.brevo.sms_sender');
         $recipient = $this->normalizePhilippineNumber($booking->cell_number);
@@ -30,13 +47,6 @@ class BrevoSmsSender
             throw new \RuntimeException('The booking does not have a valid Philippine mobile number.');
         }
 
-        $date = Carbon::parse($booking->start_date)->format('M j, Y');
-        $time = $booking->start_time && $booking->end_time
-            ? ' at '.substr($booking->start_time, 0, 5)
-            : '';
-        $reference = $booking->reference_id ? ' Ref '.$booking->reference_id.'.' : '';
-        $content = "Jabonga Scheduler: Reminder: your booking starts on {$date}{$time}.{$reference}";
-
         $client = $this->client ?? new NativeHttpClient(['timeout' => 15]);
         $response = $client->request('POST', 'https://api.brevo.com/v3/transactionalSMS/sms', [
             'headers' => [
@@ -49,7 +59,7 @@ class BrevoSmsSender
                 'content' => $content,
                 'type' => 'transactional',
                 'unicodeEnabled' => false,
-                'tag' => 'booking-reminder',
+                'tag' => $tag,
             ],
         ]);
 

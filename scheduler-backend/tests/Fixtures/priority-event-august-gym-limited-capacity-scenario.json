@@ -1,0 +1,48 @@
+{
+  "request": {
+    "resource_ids": [1],
+    "start_date": "2027-08-12",
+    "end_date": "2027-08-12",
+    "start_time": "08:00",
+    "end_time": "17:00",
+    "reason": "Presidential visit",
+    "mode": "auto"
+  },
+  "bookings": [
+    {
+      "priority_tier": 1,
+      "purpose": "Safety training",
+      "start_date": "2027-08-12",
+      "end_date": "2027-08-12",
+      "start_time": "09:00:00",
+      "end_time": "11:00:00",
+      "created_at": "2027-08-01 09:00:00"
+    },
+    {
+      "priority_tier": 4,
+      "purpose": "Sports session",
+      "start_date": "2027-08-12",
+      "end_date": "2027-08-12",
+      "start_time": "15:30:00",
+      "end_time": "17:00:00",
+      "created_at": "2027-08-01 11:00:00"
+    }
+  ],
+  "no_candidate_variant": {
+    "blocked_date_ranges": [
+      {"start_date": "2027-08-05", "end_date": "2027-08-11"},
+      {"start_date": "2027-08-13", "end_date": "2027-08-19"}
+    ]
+  },
+  "resource_availability": {
+    "gym_a": {
+      "thursday": {"open": "08:00", "close": "17:00"},
+      "priority_event_reserved": {"start_time": "08:00:00", "end_time": "17:00:00"}
+    },
+    "gym_b": {
+      "thursday": {"open": "09:00", "close": "11:00"},
+      "single_available_window": {"start_time": "09:00:00", "end_time": "11:00:00"},
+      "buffer_minutes": 0
+    }
+  }
+}

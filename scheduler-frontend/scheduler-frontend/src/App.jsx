@@ -27,6 +27,7 @@ import BarangaySetup from "./pages/BarangaySetup";
 import RegistrationStatus from "./pages/RegistrationStatus";
 import UserRoles from "./pages/UserRoles";
 import SetPassword from "./pages/SetPassword";
+import PriorityEvents from "./pages/PriorityEvents";
 import { useAuth } from "./context/AuthContext";
 
 function LandingOrDashboard() {
@@ -84,6 +85,7 @@ export default function App() {
                 />
                 <Route path="account-settings" element={<AccountSettings />} />
                 <Route path="system-settings" element={<SystemSettings />} />
+                <Route path="priority-events" element={<PriorityEvents />} />
                 <Route path="activity-logs" element={<ActivityLogs />} />
                 <Route path="users" element={<UserRoles />} />
                 <Route

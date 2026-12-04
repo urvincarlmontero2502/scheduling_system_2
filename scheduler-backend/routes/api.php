@@ -6,6 +6,7 @@ use App\Http\Controllers\BookingController;
 use App\Http\Controllers\BookingRemovalRequestController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\PriorityCategoryController;
+use App\Http\Controllers\PriorityEventController;
 use App\Http\Controllers\RegistrationController;
 use App\Http\Controllers\ResourceController;
 use App\Http\Controllers\ResourceReportController;
@@ -271,6 +272,14 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/admin/special-events/move/preview', [SpecialEventMoveController::class, 'preview'])
         ->middleware('admin');
     Route::post('/admin/special-events/move', [SpecialEventMoveController::class, 'apply'])
+        ->middleware('admin');
+    Route::post('/admin/priority-events/preview', [PriorityEventController::class, 'preview'])
+        ->middleware('admin');
+    Route::get('/admin/priority-events', [PriorityEventController::class, 'history'])
+        ->middleware('admin');
+    Route::post('/admin/priority-events', [PriorityEventController::class, 'apply'])
+        ->middleware('admin');
+    Route::post('/admin/priority-events/{batchId}/undo', [PriorityEventController::class, 'undo'])
         ->middleware('admin');
 
     Route::get('/special-events', [SpecialEventTemplateController::class, 'index']);

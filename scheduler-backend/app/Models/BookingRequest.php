@@ -42,6 +42,7 @@ class BookingRequest extends Model
         'decision_at',
         'cancellation_reason',
         'resolution_suggestions',
+        'priority_event_batch_id',
         'reference_id',
     ];
 

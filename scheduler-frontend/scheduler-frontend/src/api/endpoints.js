@@ -109,6 +109,23 @@ export const fetchSpecialEventMoveSources = () =>
   client.get("/admin/special-events/move/sources");
 export const previewSpecialEventMove = (payload) =>
   client.post("/admin/special-events/move/preview", payload);
+export const previewPriorityEvent = (payload) =>
+  client.post("/admin/priority-events/preview", payload);
+export const fetchPriorityEventHistory = () =>
+  client.get("/admin/priority-events");
+export const applyPriorityEvent = async (payload) => {
+  const response = await client.post("/admin/priority-events", payload);
+  invalidateSpecialEventCaches();
+  return response;
+};
+export const undoPriorityEvent = async (batchId, restoreAvailableOnly = false) => {
+  const response = await client.post(
+    `/admin/priority-events/${batchId}/undo`,
+    restoreAvailableOnly ? { restore_available_only: true } : {},
+  );
+  invalidateSpecialEventCaches();
+  return response;
+};
 export const applySpecialEventMove = async (payload) => {
   const response = await client.post("/admin/special-events/move", payload);
   invalidateSpecialEventCaches();

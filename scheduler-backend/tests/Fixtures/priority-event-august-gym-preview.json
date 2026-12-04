@@ -1,0 +1,101 @@
+{
+  "mode": "auto",
+  "reason": "Presidential visit",
+  "priority_event": {
+    "resource_ids": [1],
+    "start_date": "2027-08-12",
+    "end_date": "2027-08-12",
+    "start_time": "08:00",
+    "end_time": "17:00"
+  },
+  "can_apply": true,
+  "summary": {
+    "affected": 3,
+    "planned": 3,
+    "needs_review": 0,
+    "needs_decision": 0,
+    "unplaced": 0,
+    "blockers": 0
+  },
+  "blockers": [],
+  "items": [
+    {
+      "booking_id": 1,
+      "purpose": "Safety training",
+      "is_special_event": false,
+      "priority_tier": 1,
+      "original": {
+        "resource_ids": [1],
+        "start_date": "2027-08-12",
+        "end_date": "2027-08-12",
+        "start_time": "09:00:00",
+        "end_time": "11:00:00"
+      },
+      "status": "planned",
+      "proposed": {
+        "start_date": "2027-08-12",
+        "end_date": "2027-08-12",
+        "start_time": "09:00:00",
+        "end_time": "11:00:00",
+        "resource_ids": [2],
+        "days_moved": 0,
+        "resource_changed": true,
+        "minutes_moved": 0
+      },
+      "candidates": [],
+      "available_actions": []
+    },
+    {
+      "booking_id": 2,
+      "purpose": "Meeting",
+      "is_special_event": false,
+      "priority_tier": 3,
+      "original": {
+        "resource_ids": [1],
+        "start_date": "2027-08-12",
+        "end_date": "2027-08-12",
+        "start_time": "13:00:00",
+        "end_time": "15:00:00"
+      },
+      "status": "planned",
+      "proposed": {
+        "start_date": "2027-08-12",
+        "end_date": "2027-08-12",
+        "start_time": "13:00:00",
+        "end_time": "15:00:00",
+        "resource_ids": [2],
+        "days_moved": 0,
+        "resource_changed": true,
+        "minutes_moved": 0
+      },
+      "candidates": [],
+      "available_actions": []
+    },
+    {
+      "booking_id": 3,
+      "purpose": "Sports session",
+      "is_special_event": false,
+      "priority_tier": 4,
+      "original": {
+        "resource_ids": [1],
+        "start_date": "2027-08-12",
+        "end_date": "2027-08-12",
+        "start_time": "15:30:00",
+        "end_time": "17:00:00"
+      },
+      "status": "planned",
+      "proposed": {
+        "start_date": "2027-08-12",
+        "end_date": "2027-08-12",
+        "start_time": "15:30:00",
+        "end_time": "17:00:00",
+        "resource_ids": [2],
+        "days_moved": 0,
+        "resource_changed": true,
+        "minutes_moved": 0
+      },
+      "candidates": [],
+      "available_actions": []
+    }
+  ]
+}

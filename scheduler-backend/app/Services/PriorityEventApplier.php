@@ -1,0 +1,844 @@
+<?php
+
+namespace App\Services;
+
+use App\Mail\BookingPriorityEventUpdate;
+use App\Models\BookingRequest;
+use App\Models\Notification;
+use App\Models\Resource;
+use App\Models\User;
+use Carbon\Carbon;
+use Carbon\CarbonInterface;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+
+class PriorityEventApplier
+{
+    public function __construct(
+        private readonly PriorityEventPlanner $planner,
+        private readonly ActivityLogger $activityLogger,
+        private readonly BrevoSmsSender $smsSender,
+    ) {}
+
+    /**
+     * Apply the current priority-event plan atomically.
+     *
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    public function apply(array $input, User $actor): array
+    {
+        $decisionPlan = $this->planner->preview($input);
+        $specialEventDecisions = $this->specialEventDecisions($decisionPlan, $input);
+        $keptResourceIds = $this->keptResourceIds($decisionPlan, $specialEventDecisions);
+        $relocatableSpecialEventIds = $this->decisionBookingIds($specialEventDecisions, 'relocate');
+        $cancelledSpecialEventIds = $this->decisionBookingIds($specialEventDecisions, 'cancel');
+        $effectiveInput = $input;
+        $effectiveInput['resource_ids'] = array_values(array_diff(
+            array_map('intval', $input['resource_ids']),
+            $keptResourceIds,
+        ));
+        $initialPlan = $this->planner->preview(
+            $effectiveInput,
+            $relocatableSpecialEventIds,
+            $cancelledSpecialEventIds,
+        );
+        $initialPlan['priority_event']['rejected_resource_ids'] = $keptResourceIds;
+
+        if ($effectiveInput['resource_ids'] === []) {
+            return $this->notApplied(
+                $initialPlan,
+                'The priority event was rejected for all selected resources because a one-time special event was kept.',
+            );
+        }
+
+        if (! $initialPlan['can_apply']) {
+            return $this->notApplied($initialPlan, 'The priority event has a resource conflict that cannot be relocated.');
+        }
+
+        $resourceIds = $this->resourceIdsToLock($decisionPlan, $initialPlan);
+        $bookingIds = array_values(array_unique([
+            ...array_column($decisionPlan['items'], 'booking_id'),
+            ...array_column($initialPlan['items'], 'booking_id'),
+        ]));
+        sort($bookingIds);
+
+        $result = DB::transaction(function () use (
+            $actor,
+            $bookingIds,
+            $decisionPlan,
+            $specialEventDecisions,
+            $keptResourceIds,
+            $relocatableSpecialEventIds,
+            $cancelledSpecialEventIds,
+            $initialPlan,
+            $effectiveInput,
+            $input,
+            $resourceIds,
+        ): array {
+            Resource::withTrashed()
+                ->whereIn('resource_id', $resourceIds)
+                ->orderBy('resource_id')
+                ->lockForUpdate()
+                ->get(['resource_id']);
+
+            $lockedBookings = BookingRequest::query()
+                ->whereIn('booking_id', $bookingIds)
+                ->with('vehicles')
+                ->orderBy('booking_id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('booking_id');
+
+            $freshDecisionPlan = $this->planner->preview($input);
+            $freshPlan = $this->planner->preview(
+                $effectiveInput,
+                $relocatableSpecialEventIds,
+                $cancelledSpecialEventIds,
+            );
+            $freshPlan['priority_event']['rejected_resource_ids'] = $keptResourceIds;
+            if (
+                $lockedBookings->count() !== count($bookingIds)
+                || $this->planFingerprint($decisionPlan) !== $this->planFingerprint($freshDecisionPlan)
+                || $this->planFingerprint($initialPlan) !== $this->planFingerprint($freshPlan)
+            ) {
+                return $this->notApplied(
+                    $freshDecisionPlan,
+                    'Availability changed while the plan was being prepared. Review the refreshed plan before applying.',
+                );
+            }
+
+            if (! $freshPlan['can_apply']) {
+                return $this->notApplied($freshPlan, 'The priority event has a resource conflict that cannot be relocated.');
+            }
+
+            $unavailableSpecialEventIds = collect($freshPlan['items'])
+                ->whereIn('booking_id', $relocatableSpecialEventIds)
+                ->where('status', 'unplaced')
+                ->pluck('booking_id')
+                ->map(fn ($id): int => (int) $id)
+                ->values()
+                ->all();
+            if ($unavailableSpecialEventIds !== []) {
+                return $this->notApplied(
+                    $freshPlan,
+                    'A one-time special event selected for relocation no longer has an available placement. Review the refreshed plan and choose keep or cancel instead.',
+                );
+            }
+
+            $placements = $this->resolvePlacements($freshPlan, $input);
+            if ($placements === null) {
+                return $this->notApplied(
+                    $freshPlan,
+                    'One or more selected suggestions are no longer available. Review the refreshed plan before applying.',
+                );
+            }
+
+            if ($this->placementsConflict($placements)) {
+                return $this->notApplied($freshPlan, 'The selected relocations overlap. Choose a different set of suggestions.');
+            }
+
+            $batchId = (string) Str::uuid();
+            DB::table('priority_event_batches')->insert([
+                'batch_id' => $batchId,
+                'created_by' => $actor->user_id,
+                'reason' => $input['reason'],
+                'mode' => $input['mode'],
+                'resource_ids' => json_encode($freshPlan['priority_event']['resource_ids'], JSON_THROW_ON_ERROR),
+                'start_date' => $input['start_date'],
+                'end_date' => $input['end_date'],
+                'start_time' => $input['start_time'],
+                'end_time' => $input['end_time'],
+                'status' => 'applied',
+                'moves' => json_encode([], JSON_THROW_ON_ERROR),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            $moveRecords = [];
+            $reservationRecords = [];
+            $emailNotifications = [];
+            $smsNotifications = [];
+            foreach ($specialEventDecisions as $bookingId => $decision) {
+                /** @var BookingRequest|null $booking */
+                $booking = $lockedBookings->get($bookingId);
+                if ($booking === null) {
+                    continue;
+                }
+
+                if ($decision['action'] === 'cancel') {
+                    $before = $this->bookingSnapshot($booking);
+                    $message = sprintf(
+                        'Your one-time special event booking #%d was cancelled to accommodate the priority event: %s.',
+                        $booking->booking_id,
+                        $input['reason'],
+                    );
+                    $booking->update([
+                        'status' => 'cancelled',
+                        'cancellation_reason' => $message,
+                        'priority_decision' => 'priority_event_cancelled',
+                    ]);
+                    $this->notifyRequester($booking, 'SPECIAL_EVENT_CANCELLED', 'Special event cancelled', $message);
+                    $emailNotifications[] = [
+                        'booking_id' => (int) $booking->booking_id,
+                        'message' => $message,
+                        'unplaced' => false,
+                    ];
+                    $moveRecords[] = [
+                        'booking_id' => (int) $booking->booking_id,
+                        'status' => 'special_event_cancelled',
+                        'before' => $before,
+                        'after' => $this->bookingSnapshot($booking->fresh('vehicles')),
+                    ];
+
+                    continue;
+                }
+
+                if ($decision['action'] === 'keep') {
+                    $snapshot = $this->bookingSnapshot($booking);
+                    $moveRecords[] = [
+                        'type' => 'special_event_decision',
+                        'decision' => 'keep',
+                        'booking_id' => (int) $booking->booking_id,
+                        'resource_ids' => $this->bookingResourceIds($booking),
+                        'status' => 'kept',
+                        'before' => $snapshot,
+                        'after' => $snapshot,
+                    ];
+                }
+            }
+
+            foreach ($freshPlan['items'] as $item) {
+                /** @var BookingRequest $booking */
+                $booking = $lockedBookings->get($item['booking_id']);
+                $before = $this->bookingSnapshot($booking);
+                $placement = $placements[$booking->booking_id] ?? null;
+
+                if ($placement === null) {
+                    $booking->update([
+                        'status' => 'unplaced',
+                        'priority_decision' => 'priority_event_unplaced',
+                    ]);
+                    $message = sprintf(
+                        'Your booking #%d could not be relocated and is now unplaced because of the priority event: %s.',
+                        $booking->booking_id,
+                        $input['reason'],
+                    );
+                    $this->notifyRequester($booking, 'BOOKING_UNPLACED', 'Booking could not be relocated', $message);
+                    $this->notifyAdminsOfUnplacedBooking($booking, $input['reason']);
+                    $emailNotifications[] = [
+                        'booking_id' => (int) $booking->booking_id,
+                        'message' => $message,
+                        'unplaced' => true,
+                    ];
+                    $moveRecords[] = [
+                        'booking_id' => (int) $booking->booking_id,
+                        'status' => 'unplaced',
+                        'before' => $before,
+                        'after' => $this->bookingSnapshot($booking->fresh('vehicles')),
+                    ];
+
+                    continue;
+                }
+
+                $this->applyPlacement($booking, $placement);
+                $booking->refresh()->load(['resource', 'vehicles', 'user']);
+                $resourceNames = $booking->vehicles->pluck('name')->all();
+                if ($resourceNames === []) {
+                    $resourceNames = [$booking->resource?->name ?? 'Unknown Resource'];
+                }
+                $message = sprintf(
+                    'Your booking for %s was moved to %s because of the priority event: %s.',
+                    implode(', ', $resourceNames),
+                    $this->scheduleLabel($booking),
+                    $input['reason'],
+                );
+                $this->notifyRequester($booking, 'BOOKING_RELOCATED', 'Booking schedule updated', $message);
+                $emailNotifications[] = [
+                    'booking_id' => (int) $booking->booking_id,
+                    'message' => $message,
+                    'unplaced' => false,
+                ];
+                $smsNotifications[] = [
+                    'booking_id' => (int) $booking->booking_id,
+                    'message' => $message,
+                ];
+                $moveRecords[] = [
+                    'booking_id' => (int) $booking->booking_id,
+                    'status' => 'moved',
+                    'before' => $before,
+                    'after' => $this->bookingSnapshot($booking),
+                ];
+            }
+
+            foreach ($freshPlan['priority_event']['resource_ids'] as $resourceId) {
+                $reservation = BookingRequest::create([
+                    'user_id' => $actor->user_id,
+                    'resource_id' => $resourceId,
+                    'full_name' => 'Priority Event',
+                    'purpose' => $input['reason'],
+                    'activity_title' => $input['reason'],
+                    'start_date' => $input['start_date'],
+                    'end_date' => $input['end_date'],
+                    'start_time' => $input['start_time'],
+                    'end_time' => $input['end_time'],
+                    'status' => 'confirmed',
+                    'is_special_event' => true,
+                    'priority_decision' => 'priority_event_reserved',
+                    'priority_event_batch_id' => $batchId,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $reservationRecords[] = [
+                    'booking_id' => (int) $reservation->booking_id,
+                    'resource_id' => (int) $resourceId,
+                ];
+            }
+
+            foreach ($reservationRecords as $reservation) {
+                $moveRecords[] = [
+                    'type' => 'priority_event_reservation',
+                    ...$reservation,
+                ];
+            }
+
+            DB::table('priority_event_batches')
+                ->where('batch_id', $batchId)
+                ->update([
+                    'moves' => json_encode($moveRecords, JSON_THROW_ON_ERROR),
+                    'updated_at' => now(),
+                ]);
+
+            $this->activityLogger->record(
+                $actor,
+                'priority_event.applied',
+                sprintf(
+                    'Applied priority event batch %s for "%s" (%d bookings relocated, %d unplaced).',
+                    $batchId,
+                    $input['reason'],
+                    count(array_filter($moveRecords, fn (array $move): bool => ($move['status'] ?? null) === 'moved')),
+                    count(array_filter($moveRecords, fn (array $move): bool => ($move['status'] ?? null) === 'unplaced')),
+                ),
+                'priority_event_batch',
+                $batchId,
+                [
+                    'batch_id' => $batchId,
+                    'reason' => $input['reason'],
+                    'mode' => $input['mode'],
+                    'resource_ids' => $freshPlan['priority_event']['resource_ids'],
+                    'moves' => $moveRecords,
+                ],
+            );
+
+            return [
+                'applied' => true,
+                'batch_id' => $batchId,
+                'mode' => $input['mode'],
+                'reason' => $input['reason'],
+                'priority_event' => $freshPlan['priority_event'],
+                'summary' => [
+                    'affected' => $decisionPlan['summary']['affected'],
+                    'relocated' => count(array_filter($moveRecords, fn (array $move): bool => ($move['status'] ?? null) === 'moved')),
+                    'unplaced' => count(array_filter($moveRecords, fn (array $move): bool => ($move['status'] ?? null) === 'unplaced')),
+                    'cancelled_special_events' => count(array_filter($moveRecords, fn (array $move): bool => ($move['status'] ?? null) === 'special_event_cancelled')),
+                    'kept_special_events' => count(array_filter($moveRecords, fn (array $move): bool => ($move['status'] ?? null) === 'kept')),
+                    'reservations' => count($reservationRecords),
+                ],
+                'moves' => $moveRecords,
+                '_email_notifications' => $emailNotifications,
+                '_sms_notifications' => $smsNotifications,
+            ];
+        });
+
+        $emailNotifications = $result['_email_notifications'] ?? [];
+        $smsNotifications = $result['_sms_notifications'] ?? [];
+        unset($result['_email_notifications']);
+        unset($result['_sms_notifications']);
+        $this->sendEmails($emailNotifications);
+        $this->sendSms($smsNotifications);
+
+        return $result;
+    }
+
+    /**
+     * @param  array<string, mixed>  $plan
+     * @return array<int>
+     */
+    private function resourceIdsToLock(array ...$plans): array
+    {
+        $resourceIds = [];
+        foreach ($plans as $plan) {
+            $resourceIds = [...$resourceIds, ...$plan['priority_event']['resource_ids']];
+            foreach ($plan['items'] as $item) {
+                $resourceIds = [...$resourceIds, ...$item['original']['resource_ids']];
+                if ($item['proposed'] !== null) {
+                    $resourceIds = [...$resourceIds, ...$item['proposed']['resource_ids']];
+                }
+                foreach ($item['candidates'] as $candidate) {
+                    $resourceIds = [...$resourceIds, ...$candidate['resource_ids']];
+                }
+            }
+        }
+
+        $resourceIds = array_values(array_unique(array_map('intval', $resourceIds)));
+        sort($resourceIds);
+
+        return $resourceIds;
+    }
+
+    /**
+     * @param  array<string, mixed>  $plan
+     * @param  array<string, mixed>  $input
+     * @return array<int, array{action: string}>
+     */
+    private function specialEventDecisions(array $plan, array $input): array
+    {
+        $expectedIds = collect($plan['items'])
+            ->where('status', 'needs_decision')
+            ->pluck('booking_id')
+            ->map(fn ($id): int => (int) $id)
+            ->sort()
+            ->values()
+            ->all();
+        $decisions = $input['special_event_decisions'] ?? [];
+        $providedIds = collect($decisions)
+            ->pluck('booking_id')
+            ->map(fn ($id): int => (int) $id)
+            ->sort()
+            ->values()
+            ->all();
+
+        if ($providedIds !== $expectedIds) {
+            throw ValidationException::withMessages([
+                'special_event_decisions' => ['Choose relocate, keep, or cancel for every one-time special event in the plan.'],
+            ]);
+        }
+
+        $decisionById = collect($decisions)
+            ->keyBy(fn (array $decision): int => (int) $decision['booking_id'])
+            ->map(fn (array $decision): array => ['action' => $decision['action']])
+            ->all();
+        $itemsById = collect($plan['items'])->keyBy('booking_id');
+        foreach ($decisionById as $bookingId => $decision) {
+            if ($decision['action'] !== 'relocate') {
+                continue;
+            }
+
+            $item = $itemsById->get($bookingId);
+            $hasCandidate = $item['proposed'] !== null || $item['candidates'] !== [];
+            if (! $hasCandidate) {
+                throw ValidationException::withMessages([
+                    'special_event_decisions' => ["One-time special event {$bookingId} has no available relocation candidate; choose keep or cancel."],
+                ]);
+            }
+        }
+
+        $keptResourceIds = $this->keptResourceIds($plan, $decisionById);
+        $relocatedResourceIds = collect($decisionById)
+            ->filter(fn (array $decision): bool => $decision['action'] === 'relocate')
+            ->keys()
+            ->map(fn ($id): array => $itemsById->get($id)['original']['resource_ids'])
+            ->flatten()
+            ->unique()
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+        if (array_intersect($keptResourceIds, $relocatedResourceIds) !== []) {
+            throw ValidationException::withMessages([
+                'special_event_decisions' => ['A resource cannot be kept for one special event while another special event on that resource is selected for relocation.'],
+            ]);
+        }
+
+        return $decisionById;
+    }
+
+    /**
+     * @param  array<string, mixed>  $plan
+     * @param  array<int, array{action: string}>  $decisions
+     * @return array<int>
+     */
+    private function keptResourceIds(array $plan, array $decisions): array
+    {
+        $itemsById = collect($plan['items'])->keyBy('booking_id');
+        $resourceIds = [];
+        foreach ($decisions as $bookingId => $decision) {
+            if ($decision['action'] === 'keep') {
+                $resourceIds = [
+                    ...$resourceIds,
+                    ...$itemsById->get($bookingId)['original']['resource_ids'],
+                ];
+            }
+        }
+
+        $resourceIds = array_values(array_unique(array_map('intval', $resourceIds)));
+        sort($resourceIds);
+
+        return $resourceIds;
+    }
+
+    /**
+     * @param  array<int, array{action: string}>  $decisions
+     * @return array<int>
+     */
+    private function decisionBookingIds(array $decisions, string $action): array
+    {
+        return collect($decisions)
+            ->filter(fn (array $decision): bool => $decision['action'] === $action)
+            ->keys()
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+    }
+
+    /**
+     * @param  array<string, mixed>  $plan
+     * @param  array<string, mixed>  $input
+     * @return array<int, array<string, mixed>>|null
+     */
+    private function resolvePlacements(array $plan, array $input): ?array
+    {
+        if ($input['mode'] === 'auto') {
+            if (($input['resolutions'] ?? []) !== []) {
+                throw ValidationException::withMessages([
+                    'resolutions' => ['Resolutions can only be supplied in review mode.'],
+                ]);
+            }
+
+            $placements = [];
+            foreach ($plan['items'] as $item) {
+                if ($item['proposed'] !== null) {
+                    $placements[$item['booking_id']] = $item['proposed'];
+                }
+            }
+
+            return $placements;
+        }
+
+        $expectedIds = collect($plan['items'])
+            ->where('status', 'needs_review')
+            ->pluck('booking_id')
+            ->map(fn ($id) => (int) $id)
+            ->sort()
+            ->values()
+            ->all();
+        $resolutions = $input['resolutions'] ?? [];
+        $providedIds = collect($resolutions)
+            ->pluck('booking_id')
+            ->map(fn ($id) => (int) $id)
+            ->sort()
+            ->values()
+            ->all();
+
+        if ($providedIds !== $expectedIds) {
+            throw ValidationException::withMessages([
+                'resolutions' => ['Choose one suggestion for every booking that has available relocation candidates.'],
+            ]);
+        }
+
+        $resolutionById = collect($resolutions)->keyBy(fn (array $resolution): int => (int) $resolution['booking_id']);
+        $placements = [];
+        foreach ($plan['items'] as $item) {
+            if ($item['status'] !== 'needs_review') {
+                continue;
+            }
+
+            $resolution = $this->normalizeResolution($resolutionById->get($item['booking_id']));
+            $selected = collect($item['candidates'])->first(
+                fn (array $candidate): bool => $this->normalizeResolution($candidate) === $resolution,
+            );
+
+            if ($selected === null) {
+                return null;
+            }
+
+            $placements[$item['booking_id']] = $selected;
+        }
+
+        return $placements;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $placements
+     */
+    private function placementsConflict(array $placements): bool
+    {
+        $selected = array_values($placements);
+        for ($left = 0; $left < count($selected); $left++) {
+            for ($right = $left + 1; $right < count($selected); $right++) {
+                if ($this->planner->placementsConflict($selected[$left], $selected[$right])) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $resolution
+     * @return array<string, mixed>
+     */
+    private function normalizeResolution(array $resolution): array
+    {
+        $resourceIds = array_values(array_unique(array_map('intval', $resolution['resource_ids'])));
+        sort($resourceIds);
+
+        return [
+            'resource_ids' => $resourceIds,
+            'start_date' => $resolution['start_date'],
+            'end_date' => $resolution['end_date'],
+            'start_time' => $this->normalizeTime($resolution['start_time'] ?? null),
+            'end_time' => $this->normalizeTime($resolution['end_time'] ?? null),
+        ];
+    }
+
+    private function normalizeTime(?string $time): ?string
+    {
+        return $time === null ? null : Carbon::parse($time)->format('H:i:s');
+    }
+
+    /**
+     * @param  array<string, mixed>  $candidate
+     */
+    private function applyPlacement(BookingRequest $booking, array $candidate): void
+    {
+        $booking->loadMissing(['resource', 'vehicles']);
+        $originalVehicles = $booking->vehicles->sortBy('resource_id')->values();
+        $isVehicleBooking = $originalVehicles->isNotEmpty() || $booking->resource?->type === 'vehicle';
+        if ($isVehicleBooking) {
+            $vehicleRates = [];
+            foreach ($candidate['resource_ids'] as $index => $resourceId) {
+                $vehicleRates[$resourceId] = [
+                    'price_per_hour' => $originalVehicles->get($index)?->pivot?->price_per_hour,
+                ];
+            }
+            $booking->vehicles()->sync($vehicleRates);
+        }
+
+        $updates = [
+            'resource_id' => $candidate['resource_ids'][0],
+            'start_date' => $candidate['start_date'],
+            'end_date' => $candidate['end_date'],
+            'start_time' => $candidate['start_time'],
+            'end_time' => $candidate['end_time'],
+            'priority_decision' => 'priority_event_relocated',
+        ];
+        $newStart = $candidate['start_time']
+            ? Carbon::parse($candidate['start_date'].' '.$candidate['start_time'], config('app.timezone'))
+            : Carbon::parse($candidate['start_date'], config('app.timezone'))->startOfDay();
+        if ($newStart->isFuture()) {
+            $updates['reminder_sent_at'] = null;
+            $updates['reminder_sms_sent_at'] = null;
+        }
+
+        $booking->forceFill($updates)->save();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function bookingSnapshot(BookingRequest $booking): array
+    {
+        $vehicles = $booking->vehicles;
+        $vehicleIds = $vehicles->pluck('resource_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $vehicleRates = $vehicles
+            ->mapWithKeys(fn ($vehicle): array => [
+                (int) $vehicle->resource_id => $vehicle->pivot->price_per_hour,
+            ])
+            ->all();
+        $resourceIds = $booking->vehicles
+            ->pluck('resource_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        if ($resourceIds === []) {
+            $resourceIds = [(int) $booking->resource_id];
+        } elseif (! in_array((int) $booking->resource_id, $resourceIds, true)) {
+            $resourceIds[] = (int) $booking->resource_id;
+        }
+        sort($resourceIds);
+
+        return [
+            'resource_id' => (int) $booking->resource_id,
+            'resource_ids' => $resourceIds,
+            'vehicle_ids' => $vehicleIds,
+            'vehicle_rates' => $vehicleRates,
+            'start_date' => $booking->start_date instanceof CarbonInterface
+                ? $booking->start_date->toDateString()
+                : (string) $booking->start_date,
+            'end_date' => $booking->end_date instanceof CarbonInterface
+                ? $booking->end_date->toDateString()
+                : (string) $booking->end_date,
+            'start_time' => $booking->start_time,
+            'end_time' => $booking->end_time,
+            'status' => $booking->status,
+            'priority_decision' => $booking->priority_decision,
+            'priority_tier' => (int) ($booking->priority_tier ?? 4),
+            'cancellation_reason' => $booking->cancellation_reason,
+            'reminder_sent_at' => $booking->getRawOriginal('reminder_sent_at'),
+            'reminder_sms_sent_at' => $booking->getRawOriginal('reminder_sms_sent_at'),
+        ];
+    }
+
+    /**
+     * @return array<int>
+     */
+    private function bookingResourceIds(BookingRequest $booking): array
+    {
+        $resourceIds = $booking->vehicles
+            ->pluck('resource_id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+        if ($resourceIds === []) {
+            $resourceIds = [(int) $booking->resource_id];
+        } elseif (! in_array((int) $booking->resource_id, $resourceIds, true)) {
+            $resourceIds[] = (int) $booking->resource_id;
+        }
+        sort($resourceIds);
+
+        return $resourceIds;
+    }
+
+    private function scheduleLabel(BookingRequest $booking): string
+    {
+        $startDate = Carbon::parse($booking->start_date)->format('M d, Y');
+        $endDate = Carbon::parse($booking->end_date)->format('M d, Y');
+        $dateLabel = $startDate === $endDate ? $startDate : "{$startDate} to {$endDate}";
+        if (! $booking->start_time || ! $booking->end_time) {
+            return $dateLabel;
+        }
+
+        return $dateLabel.' from '
+            .Carbon::parse($booking->start_time)->format('g:i A')
+            .' to '.Carbon::parse($booking->end_time)->format('g:i A');
+    }
+
+    private function notifyRequester(
+        BookingRequest $booking,
+        string $type,
+        string $title,
+        string $message,
+    ): void {
+        Notification::create([
+            'booking_id' => $booking->booking_id,
+            'user_id' => $booking->user_id,
+            'type' => $type,
+            'title' => $title,
+            'message' => $message,
+            'is_read' => false,
+            'created_at' => now(),
+        ]);
+    }
+
+    private function notifyAdminsOfUnplacedBooking(BookingRequest $booking, string $reason): void
+    {
+        $message = sprintf(
+            'Booking #%d could not be relocated and is unplaced because of a priority event: %s.',
+            $booking->booking_id,
+            $reason,
+        );
+
+        foreach (User::query()->where('role', 'admin')->get(['user_id']) as $admin) {
+            Notification::create([
+                'booking_id' => $booking->booking_id,
+                'user_id' => $admin->user_id,
+                'type' => 'BOOKING_UNPLACED',
+                'title' => 'Priority event booking unplaced',
+                'message' => $message,
+                'is_read' => false,
+                'created_at' => now(),
+            ]);
+        }
+    }
+
+    /**
+     * @param  array<int, array{booking_id: int, message: string, unplaced: bool}>  $emailNotifications
+     */
+    private function sendEmails(array $emailNotifications): void
+    {
+        foreach ($emailNotifications as $notification) {
+            $booking = BookingRequest::query()
+                ->with(['user', 'resource', 'vehicles'])
+                ->find($notification['booking_id']);
+            if (! $booking) {
+                continue;
+            }
+
+            $email = $booking->email ?: $booking->user?->email;
+            if (! is_string($email) || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                continue;
+            }
+
+            try {
+                Mail::mailer('brevo')
+                    ->to($email)
+                    ->send(new BookingPriorityEventUpdate(
+                        $booking,
+                        $notification['message'],
+                        $notification['unplaced'],
+                    ));
+            } catch (\Throwable $exception) {
+                Log::error('Failed to send priority-event booking update email.', [
+                    'booking_id' => $booking->booking_id,
+                    'error' => $exception->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    /**
+     * @param  array<int, array{booking_id: int, message: string}>  $smsNotifications
+     */
+    private function sendSms(array $smsNotifications): void
+    {
+        $smsEnabled = DB::table('system_settings')
+            ->where('key', 'booking_reminder_sms_enabled')
+            ->value('value') === '1';
+        if (! $smsEnabled) {
+            return;
+        }
+
+        foreach ($smsNotifications as $notification) {
+            $booking = BookingRequest::query()->find($notification['booking_id']);
+            if ($booking === null) {
+                Log::warning('Priority-event SMS update skipped because the booking no longer exists.', [
+                    'booking_id' => $notification['booking_id'],
+                ]);
+
+                continue;
+            }
+
+            try {
+                $this->smsSender->sendBookingUpdate($booking, $notification['message']);
+            } catch (\Throwable $exception) {
+                Log::warning('Priority-event booking update SMS failed.', [
+                    'booking_id' => $booking->booking_id,
+                    'error' => $exception->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $plan
+     */
+    private function planFingerprint(array $plan): string
+    {
+        return hash('sha256', serialize($plan));
+    }
+
+    /**
+     * @param  array<string, mixed>  $plan
+     * @return array<string, mixed>
+     */
+    private function notApplied(array $plan, string $message): array
+    {
+        return [
+            'applied' => false,
+            'message' => $message,
+            'plan' => $plan,
+        ];
+    }
+}
