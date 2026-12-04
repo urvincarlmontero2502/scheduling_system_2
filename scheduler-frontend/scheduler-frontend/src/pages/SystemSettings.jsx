@@ -10,13 +10,12 @@ import {
 import * as api from "../api/endpoints";
 import { useAuth } from "../context/AuthContext";
 import {
-  calculatePriorityCategoryTotal,
   filterPriorityCategoriesByType,
   getChangedPriorityCategories,
-  isPriorityCategoryScoreValid,
-  PRIORITY_SCORE_FIELDS,
+  isPriorityCategoryFallback,
+  isPriorityTierValid,
   restorePriorityCategories,
-} from "../utils/priorityRubric";
+} from "../utils/priorityTiers";
 
 const REMINDER_OPTIONS = [
   { days: 1, title: "1 day before" },
@@ -47,8 +46,8 @@ export default function SystemSettings() {
     savedPriorityCategories,
   );
   const hasUnsavedPriorityChanges = changedPriorityCategories.length > 0;
-  const priorityScoresAreValid = priorityCategories.every(
-    isPriorityCategoryScoreValid,
+  const priorityTiersAreValid = priorityCategories.every(
+    isPriorityTierValid,
   );
 
   useEffect(() => {
@@ -150,7 +149,7 @@ export default function SystemSettings() {
 
       if (
         !window.confirm(
-          "You have unsaved category score changes. Leave without saving?",
+          "You have unsaved tier changes. Leave without saving?",
         )
       ) {
         event.preventDefault();
@@ -165,23 +164,23 @@ export default function SystemSettings() {
     };
   }, [hasUnsavedPriorityChanges]);
 
-  const updateCategoryScore = (categoryId, field, value) => {
+  const updateCategoryTier = (categoryId, value) => {
     setPriorityCategories((current) =>
       current.map((category) =>
         category.id === categoryId
-          ? { ...category, [field]: value === "" ? "" : Number(value) }
+          ? { ...category, tier: Number(value) }
           : category,
       ),
     );
     setPrioritySuccess("");
   };
 
-  const saveCategoryScores = async () => {
+  const saveCategoryTiers = async () => {
     if (
       changedPriorityCategories.length === 0 ||
-      !priorityScoresAreValid ||
+      !priorityTiersAreValid ||
       !window.confirm(
-        "Changing scores recalculates priority for existing bookings.",
+        "Changing a tier affects who wins future conflicts.",
       )
     ) {
       return;
@@ -193,12 +192,7 @@ export default function SystemSettings() {
     try {
       const categories = changedPriorityCategories.map((category) => ({
         id: category.id,
-        ...Object.fromEntries(
-          PRIORITY_SCORE_FIELDS.map((field) => [
-            field,
-            Number(category[field]),
-          ]),
-        ),
+        tier: Number(category.tier),
       }));
       const { data } = await api.updatePriorityCategories(categories);
       const updatedById = new Map(data.map((category) => [category.id, category]));
@@ -209,12 +203,12 @@ export default function SystemSettings() {
         current.map((category) => updatedById.get(category.id) ?? category),
       );
       setPrioritySuccess(
-        `${data.length} categories updated; booking scores recalculated.`,
+        `${data.length} category tiers updated.`,
       );
     } catch (requestError) {
       setPriorityError(
         requestError.response?.data?.message ||
-          "Could not save category scores.",
+          "Could not save category tiers.",
       );
     } finally {
       setSavingPriorityCategories(false);
@@ -372,10 +366,10 @@ export default function SystemSettings() {
               Booking priority
             </p>
             <h2 className="text-lg font-semibold text-slate-900">
-              Category scoring rubric
+              Priority tiers
             </h2>
             <p className="mt-1 text-sm leading-6 text-slate-600">
-              Each category score is the sum of four rubric values (0–5). Changes recalculate booking scores.
+              Higher tiers win conflicts. Changes apply to future bookings only.
             </p>
           </div>
         </div>
@@ -448,26 +442,14 @@ export default function SystemSettings() {
                   No {activePriorityCategoryType} categories are configured.
                 </p>
               ) : (
-                <table className="w-full min-w-[760px] border-collapse text-left">
+                <table className="w-full min-w-[520px] border-collapse text-left">
                   <thead>
                     <tr className="border-b border-slate-200 text-xs font-semibold uppercase tracking-wide text-slate-500">
                       <th scope="col" className="px-3 py-2">
                         Category
                       </th>
-                      <th scope="col" className="px-2 py-2 text-center">
-                        Safety
-                      </th>
-                      <th scope="col" className="px-2 py-2 text-center">
-                        Mandated
-                      </th>
-                      <th scope="col" className="px-2 py-2 text-center">
-                        Time sensitivity
-                      </th>
-                      <th scope="col" className="px-2 py-2 text-center">
-                        People affected
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right">
-                        Total
+                      <th scope="col" className="px-3 py-2 text-center">
+                        Tier
                       </th>
                     </tr>
                   </thead>
@@ -479,7 +461,6 @@ export default function SystemSettings() {
                       const isEdited = changedPriorityCategories.some(
                         (changedCategory) => changedCategory.id === category.id,
                       );
-                      const total = calculatePriorityCategoryTotal(category);
 
                       return (
                         <tr
@@ -493,9 +474,6 @@ export default function SystemSettings() {
                               <span className="text-sm font-semibold text-slate-800">
                                 {category.name}
                               </span>
-                              <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                                Tier {category.tier}
-                              </span>
                             </div>
                             <p
                               className="mt-0.5 truncate text-xs font-normal text-slate-500"
@@ -504,41 +482,23 @@ export default function SystemSettings() {
                               {category.description}
                             </p>
                           </th>
-                          {[
-                            ["safety_score", "Safety"],
-                            ["mandated_score", "Mandated"],
-                            ["time_sensitivity_score", "Time sensitivity"],
-                            ["people_affected_score", "People affected"],
-                          ].map(([field, fieldLabel]) => (
-                            <td key={field} className="px-2 py-2 text-center">
-                              <input
-                                type="number"
-                                min="0"
-                                max="5"
-                                step="1"
-                                inputMode="numeric"
-                                aria-label={`${category.name} ${fieldLabel}`}
-                                aria-invalid={
-                                  !isPriorityCategoryScoreValid(category)
-                                }
-                                value={category[field]}
-                                onChange={(event) =>
-                                  updateCategoryScore(
-                                    category.id,
-                                    field,
-                                    event.target.value,
-                                  )
-                                }
-                                className={`w-14 rounded-md border px-1.5 py-1.5 text-center text-sm text-slate-800 outline-none focus:border-brand focus:ring-1 focus:ring-brand ${
-                                  isPriorityCategoryScoreValid(category)
-                                    ? "border-slate-300"
-                                    : "border-red-400 bg-red-50"
-                                }`}
-                              />
-                            </td>
-                          ))}
-                          <td className="px-3 py-2 text-right text-sm font-semibold tabular-nums text-slate-800">
-                            {total ?? "—"}
+                          <td className="px-3 py-2 text-center">
+                            <select
+                              value={category.tier}
+                              disabled={isPriorityCategoryFallback(category)}
+                              aria-label={`${category.name} tier`}
+                              aria-invalid={!isPriorityTierValid(category)}
+                              onChange={(event) =>
+                                updateCategoryTier(category.id, event.target.value)
+                              }
+                              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-800 outline-none focus:border-brand focus:ring-1 focus:ring-brand disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
+                            >
+                              {[1, 2, 3, 4].map((tier) => (
+                                <option key={tier} value={tier}>
+                                  Tier {tier}
+                                </option>
+                              ))}
+                            </select>
                           </td>
                         </tr>
                       );
@@ -577,10 +537,10 @@ export default function SystemSettings() {
               </button>
               <button
                 type="button"
-                onClick={saveCategoryScores}
+                onClick={saveCategoryTiers}
                 disabled={
                   savingPriorityCategories ||
-                  !priorityScoresAreValid ||
+                  !priorityTiersAreValid ||
                   changedPriorityCategories.length === 0
                 }
                 className="inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"

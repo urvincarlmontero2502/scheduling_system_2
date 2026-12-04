@@ -12,32 +12,15 @@ class PriorityCategory extends Model
     ];
 
     protected $fillable = [
-        'safety_score',
-        'mandated_score',
-        'time_sensitivity_score',
-        'people_affected_score',
+        'tier',
     ];
-
-    protected $appends = ['weight'];
 
     protected function casts(): array
     {
         return [
             'tier' => 'integer',
-            'safety_score' => 'integer',
-            'mandated_score' => 'integer',
-            'time_sensitivity_score' => 'integer',
-            'people_affected_score' => 'integer',
             'is_active' => 'boolean',
         ];
-    }
-
-    public function getWeightAttribute(): int
-    {
-        return $this->safety_score
-            + $this->mandated_score
-            + $this->time_sensitivity_score
-            + $this->people_affected_score;
     }
 
     public function isEmergencyResponse(): bool

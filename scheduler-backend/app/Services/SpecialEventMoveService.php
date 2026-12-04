@@ -496,7 +496,7 @@ class SpecialEventMoveService
                 'resource_id',
                 'full_name',
                 'purpose',
-                'priority_score',
+                'priority_tier',
                 'start_date',
                 'end_date',
                 'start_time',
@@ -1180,7 +1180,7 @@ class SpecialEventMoveService
             'booking_id' => (int) $booking->booking_id,
             'name' => $booking->full_name,
             'purpose' => $booking->purpose,
-            'priority_score' => $booking->priority_score,
+            'priority_tier' => (int) ($booking->priority_tier ?? 4),
         ], $conflicts);
     }
 

@@ -4,28 +4,30 @@ namespace App\Http\Controllers;
 
 use App\Models\PriorityCategory;
 use App\Services\ActivityLogger;
-use App\Services\BookingPriorityService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class PriorityCategoryController extends Controller
 {
+    private const FALLBACK_CATEGORIES = [
+        'facility' => 'personal-other',
+        'vehicle' => 'personal-other-vehicle-use',
+    ];
+
     public function index(Request $request): JsonResponse
     {
         $validated = $request->validate([
             'resource_type' => ['required', 'in:facility,vehicle'],
         ]);
 
-        $query = PriorityCategory::query()
-            ->where('is_active', true)
-            ->where('applies_to', $validated['resource_type']);
-        $fallbackSlug = $validated['resource_type'] === 'vehicle'
-            ? 'personal-other-vehicle-use'
-            : 'personal-other';
+        $fallbackSlug = self::FALLBACK_CATEGORIES[$validated['resource_type']];
 
         return response()->json(
-            $query
+            PriorityCategory::query()
+                ->where('is_active', true)
+                ->where('applies_to', $validated['resource_type'])
                 ->orderByRaw('CASE WHEN slug = ? THEN 1 ELSE 0 END', [$fallbackSlug])
                 ->orderBy('name')
                 ->get([
@@ -35,7 +37,6 @@ class PriorityCategoryController extends Controller
                     'description',
                     'applies_to',
                 ])
-                ->makeHidden('weight')
         );
     }
 
@@ -45,15 +46,27 @@ class PriorityCategoryController extends Controller
             PriorityCategory::query()
                 ->orderBy('tier')
                 ->orderBy('sort_order')
-                ->get()
+                ->get([
+                    'id',
+                    'slug',
+                    'name',
+                    'description',
+                    'tier',
+                    'applies_to',
+                    'is_active',
+                    'sort_order',
+                ])
         );
     }
 
     public function bulkUpdate(
         Request $request,
-        BookingPriorityService $priorityService,
         ActivityLogger $activityLogger,
     ): JsonResponse {
+        if (! $request->user()?->isAdmin()) {
+            return response()->json(['message' => 'Forbidden.'], 403);
+        }
+
         $validated = $request->validate([
             'categories' => ['required', 'array', 'min:1'],
             'categories.*.id' => [
@@ -62,92 +75,128 @@ class PriorityCategoryController extends Controller
                 'distinct',
                 'exists:priority_categories,id',
             ],
-            'categories.*.safety_score' => ['required', 'integer', 'min:0', 'max:5'],
-            'categories.*.mandated_score' => ['required', 'integer', 'min:0', 'max:5'],
-            'categories.*.time_sensitivity_score' => ['required', 'integer', 'min:0', 'max:5'],
-            'categories.*.people_affected_score' => ['required', 'integer', 'min:0', 'max:5'],
+            'categories.*.tier' => ['required', 'integer', 'min:1', 'max:4'],
         ]);
 
-        $scoreFields = [
-            'safety_score',
-            'mandated_score',
-            'time_sensitivity_score',
-            'people_affected_score',
-        ];
+        return response()->json(
+            $this->applyTierUpdates($validated['categories'], $request, $activityLogger)
+        );
+    }
 
-        $updatedCategories = DB::transaction(function () use (
-            $validated,
-            $scoreFields,
-            $request,
-            $priorityService,
-            $activityLogger,
-        ) {
-            $categoryIds = array_column($validated['categories'], 'id');
+    public function update(
+        Request $request,
+        PriorityCategory $category,
+        ActivityLogger $activityLogger,
+    ): JsonResponse {
+        if (! $request->user()?->isAdmin()) {
+            return response()->json(['message' => 'Forbidden.'], 403);
+        }
+
+        $validated = $request->validate([
+            'tier' => ['required', 'integer', 'min:1', 'max:4'],
+        ]);
+
+        $updated = $this->applyTierUpdates([
+            ['id' => $category->id, 'tier' => $validated['tier']],
+        ], $request, $activityLogger);
+
+        return response()->json($updated[0]);
+    }
+
+    /**
+     * @param  array<int, array{id: int, tier: int}>  $updates
+     * @return array<int, array<string, mixed>>
+     */
+    private function applyTierUpdates(
+        array $updates,
+        Request $request,
+        ActivityLogger $activityLogger,
+    ): array {
+        return DB::transaction(function () use ($updates, $request, $activityLogger): array {
+            $categoryIds = array_column($updates, 'id');
             $categories = PriorityCategory::query()
                 ->whereIn('id', $categoryIds)
                 ->orderBy('id')
                 ->lockForUpdate()
                 ->get()
                 ->keyBy('id');
-            $changes = [];
+            $tierById = collect($updates)->mapWithKeys(
+                fn (array $update): array => [$update['id'] => $update['tier']]
+            );
+            $fallbacks = PriorityCategory::query()
+                ->whereIn('slug', array_values(self::FALLBACK_CATEGORIES))
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('slug');
 
-            foreach ($validated['categories'] as $categoryData) {
-                $category = $categories->get($categoryData['id']);
+            foreach (self::FALLBACK_CATEGORIES as $resourceType => $slug) {
+                $fallback = $fallbacks->get($slug);
+                $tier = $fallback
+                    ? $tierById->get($fallback->id, (int) $fallback->tier)
+                    : null;
+
+                if (
+                    ! $fallback ||
+                    $fallback->applies_to !== $resourceType ||
+                    (int) $tier !== 4
+                ) {
+                    throw ValidationException::withMessages([
+                        'categories' => ["The {$resourceType} fallback category must remain Tier 4."],
+                    ]);
+                }
+            }
+
+            $changes = [];
+            foreach ($updates as $update) {
+                $category = $categories->get($update['id']);
                 if (! $category) {
                     abort(404);
                 }
 
-                $newValues = array_intersect_key($categoryData, array_flip($scoreFields));
-                $oldValues = $category->only($scoreFields);
-
-                if ($oldValues === $newValues) {
+                $oldTier = (int) $category->tier;
+                $newTier = (int) $update['tier'];
+                if ($oldTier === $newTier) {
                     continue;
                 }
 
-                $category->update($newValues);
+                $category->update(['tier' => $newTier]);
                 $changes[] = [
                     'category_id' => $category->id,
                     'name' => $category->name,
-                    'old' => $oldValues,
-                    'new' => $newValues,
+                    'old' => ['tier' => $oldTier],
+                    'new' => ['tier' => $newTier],
                 ];
             }
 
             if ($changes !== []) {
-                $priorityService->recalculateAll();
                 $activityLogger->record(
                     $request->user(),
                     'priority_category.bulk_updated',
-                    'Updated scoring for '.count($changes).' priority categories.',
+                    'Updated tiers for '.count($changes).' priority categories.',
                     'priority_category',
                     null,
                     ['categories' => $changes],
                 );
             }
 
-            return collect($validated['categories'])
-                ->map(fn (array $categoryData) => $categories->get($categoryData['id'])->refresh())
-                ->values();
+            $adminFields = [
+                'id',
+                'slug',
+                'name',
+                'description',
+                'tier',
+                'applies_to',
+                'is_active',
+                'sort_order',
+            ];
+
+            return collect($updates)
+                ->map(fn (array $update): array => $categories->get($update['id'])
+                    ->refresh()
+                    ->only($adminFields))
+                ->values()
+                ->all();
         });
-
-        return response()->json($updatedCategories);
-    }
-
-    public function update(
-        Request $request,
-        PriorityCategory $category,
-        BookingPriorityService $priorityService,
-    ): JsonResponse {
-        $validated = $request->validate([
-            'safety_score' => ['required', 'integer', 'min:0', 'max:5'],
-            'mandated_score' => ['required', 'integer', 'min:0', 'max:5'],
-            'time_sensitivity_score' => ['required', 'integer', 'min:0', 'max:5'],
-            'people_affected_score' => ['required', 'integer', 'min:0', 'max:5'],
-        ]);
-
-        $category->update($validated);
-        $priorityService->recalculateAll();
-
-        return response()->json($category->refresh());
     }
 }

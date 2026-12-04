@@ -37,9 +37,14 @@ class BookingRequest extends Model
         'priority',
         'priority_category_id',
         'activity_title',
-        'priority_score',
+        'priority_tier',
         'priority_decision',
         'reference_id',
+    ];
+
+    protected $hidden = [
+        'priority_score',
+        'priority_tier',
     ];
 
     protected function casts(): array
@@ -53,7 +58,7 @@ class BookingRequest extends Model
             'deleted_at' => 'datetime',
             'price_per_day' => 'decimal:2',
             'price_per_hour' => 'decimal:2',
-            'priority_score' => 'integer',
+            'priority_tier' => 'integer',
         ];
     }
 

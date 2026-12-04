@@ -17,11 +17,6 @@ class BookingPriorityService
         'vehicle' => 'personal-other-vehicle-use',
     ];
 
-    public function scoreFor(PriorityCategory $category): int
-    {
-        return $category->weight;
-    }
-
     public function recordDecision(
         BookingRequest $booking,
         string $decision,
@@ -62,40 +57,6 @@ class BookingPriorityService
                 : 'facility';
     }
 
-    public function recalculateCategory(PriorityCategory $category): void
-    {
-        BookingRequest::query()
-            ->where('priority_category_id', $category->id)
-            ->with('priorityCategory')
-            ->orderBy('booking_id')
-            ->chunkById(100, function ($bookings): void {
-                foreach ($bookings as $booking) {
-                    $booking->update([
-                        'priority_score' => $this->scoreFor($booking->priorityCategory),
-                    ]);
-                }
-            }, 'booking_id');
-    }
-
-    public function recalculateAll(): void
-    {
-        BookingRequest::query()
-            ->whereNotNull('priority_category_id')
-            ->with('priorityCategory')
-            ->orderBy('booking_id')
-            ->chunkById(100, function ($bookings): void {
-                foreach ($bookings as $booking) {
-                    if (! $booking->priorityCategory) {
-                        continue;
-                    }
-
-                    $booking->update([
-                        'priority_score' => $this->scoreFor($booking->priorityCategory),
-                    ]);
-                }
-            }, 'booking_id');
-    }
-
     /**
      * Confirm a booking only when its category outranks every confirmed conflict.
      *
@@ -106,17 +67,8 @@ class BookingPriorityService
         User $actor,
         bool $sendConfirmationNotification = true,
     ): array {
-        $booking->loadMissing(['priorityCategory', 'user', 'resource', 'vehicles']);
-        $category = $booking->priorityCategory;
-        if (! $category) {
-            return [
-                'confirmed' => false,
-                'decision' => 'higher_tier_conflict_unresolved',
-                'message' => 'The booking has no active purpose category for priority comparison.',
-                'alternatives' => $this->scheduleAlternativesFor($booking),
-                'displaced_ids' => [],
-            ];
-        }
+        $booking->loadMissing(['user', 'resource', 'vehicles']);
+        $bookingTier = (int) ($booking->priority_tier ?? 4);
 
         $resourceIds = $booking->vehicles->pluck('resource_id')
             ->map(fn ($id) => (int) $id)
@@ -192,7 +144,7 @@ class BookingPriorityService
             );
             if (
                 $requestedStart->lessThanOrEqualTo(Carbon::now('Asia/Manila')->addHours(24)) &&
-                $category->tier !== 1
+                $bookingTier !== 1
             ) {
                 return [
                     'confirmed' => false,
@@ -203,11 +155,10 @@ class BookingPriorityService
                 ];
             }
 
-            $conflicts->each(fn (BookingRequest $conflict) => $conflict->loadMissing('priorityCategory'));
-            $cannotDisplace = $conflicts->first(function (BookingRequest $conflict) use ($category): bool {
-                $existingTier = $conflict->priorityCategory?->tier ?? 4;
+            $cannotDisplace = $conflicts->first(function (BookingRequest $conflict) use ($bookingTier): bool {
+                $existingTier = (int) ($conflict->priority_tier ?? 4);
 
-                return $category->tier >= $existingTier;
+                return $bookingTier >= $existingTier;
             });
 
             if ($cannotDisplace) {

@@ -53,8 +53,8 @@ export const fetchAdminPriorityCategories = () =>
   client.get("/admin/priority-categories");
 export const updatePriorityCategories = (categories) =>
   client.put("/admin/priority-categories", { categories });
-export const updatePriorityCategory = (id, scores) =>
-  client.put(`/admin/priority-categories/${id}`, scores);
+export const updatePriorityCategory = (id, tier) =>
+  client.put(`/admin/priority-categories/${id}`, { tier });
 
 // --- Registration Requests (admin approval workflow) ------------------------
 export const fetchRegistrationRequests = () =>
