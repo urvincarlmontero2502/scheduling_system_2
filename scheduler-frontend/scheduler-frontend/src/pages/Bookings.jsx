@@ -38,6 +38,15 @@ import {
   getBookingResourceNames,
 } from "../utils/bookingResources";
 import {
+  DEFAULT_BOOKINGS_TAB,
+  formatDisplacementDate,
+  getBookingEmptyMessage,
+  getBookingWorkflowStats,
+  isDisplacedBooking,
+  shouldShowNeedsAttentionBanner,
+  sortConfirmedBookingsUpcomingFirst,
+} from "../utils/bookingWorkflow";
+import {
   formatBookingConflictDetails,
   formatBookingConflictSuggestions,
 } from "../utils/bookingConflicts";
@@ -360,7 +369,7 @@ function BookingRequests() {
   const bookingStats = statsRecords[0] || {};
 
   // URL-synchronized tab + view mode
-  const [activeTab, setActiveTab] = useTabUrlSync("tab", "pending");
+  const [activeTab, setActiveTab] = useTabUrlSync("tab", DEFAULT_BOOKINGS_TAB);
   const [viewMode, setViewMode] = useViewModeUrlSync("card");
   const [search, setSearch] = useState("");
   const [approvedReferenceSearch, setApprovedReferenceSearch] = useState("");
@@ -490,9 +499,7 @@ function BookingRequests() {
   );
   const visibleRequests = [...requests, ...sharedRequests];
 
-  const pendingCount = bookingStats.pending ?? 0;
-  const approvedCount = bookingStats.confirmed ?? bookingStats.approved ?? 0;
-  const rejectedCount = bookingStats.rejected ?? 0;
+  const workflowStats = getBookingWorkflowStats(visibleRequests);
 
   // Helper to normalize the rejection handler — accepts (id, status) or (id, status, reason)
   const safeReject = async (id, reason) => {
@@ -503,11 +510,13 @@ function BookingRequests() {
   const filteredBookings = visibleRequests.filter((b) => {
     const rawStatus = (b.status || "").toLowerCase();
     const status = rawStatus === "approved" ? "confirmed" : rawStatus;
-    const selectedTab = activeTab === "approved" ? "confirmed" : activeTab;
     if (activeTab === "all") {
       /* show all */
-    } else if (status !== selectedTab) {
-      return false;
+    } else if (activeTab === "pending") {
+      if (!isDisplacedBooking(b)) return false;
+    } else {
+      const selectedStatus = activeTab === "approved" ? "confirmed" : activeTab;
+      if (status !== selectedStatus) return false;
     }
 
     if (
@@ -566,41 +575,51 @@ function BookingRequests() {
     ),
   ).sort();
 
-  const getEmptyMessage = () => {
-    switch (activeTab) {
-      case "pending":
-        return "No pending requests at the moment.";
-      case "approved":
-        return "No confirmed bookings yet.";
-      case "rejected":
-        return "No rejected requests.";
-      default:
-        return "No bookings found.";
-    }
-  };
+  const displayedBookings = activeTab === "approved"
+    ? sortConfirmedBookingsUpcomingFirst(filteredBookings)
+    : filteredBookings;
 
   return (
     <div className="pb-12 space-y-6">
-      {/* KPI Summary Cards Row — clickable to toggle filters */}
+      {shouldShowNeedsAttentionBanner(workflowStats.needsAttention) && (
+        <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-semibold text-amber-900">
+              {workflowStats.needsAttention}{" "}
+              {workflowStats.needsAttention === 1
+                ? "booking needs"
+                : "bookings need"}{" "}
+              attention
+            </p>
+            <p className="mt-1 text-xs text-amber-800">
+              These bookings were displaced by a higher-priority booking.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab("pending")}
+            className="inline-flex shrink-0 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100"
+          >
+            View needs attention
+          </button>
+        </div>
+      )}
+
+      {/* Booking workflow summary */}
       <div className="grid grid-cols-2 gap-3 mb-4 lg:grid-cols-4">
           {[
-            { label: "Pending Requests", value: pendingCount, Icon: Clock, loading: statsLoading, tab: "pending", color: "text-orange-500" },
-            { label: "Confirmed Bookings", value: approvedCount, Icon: Check, loading: statsLoading, tab: "approved", color: "text-green-600" },
-            { label: "Rejected Requests", value: rejectedCount, Icon: X, loading: statsLoading, tab: "rejected", color: "text-red-500" },
-            { label: "Total Requests", value: bookingStats.total ?? 0, Icon: FileText, loading: statsLoading, tab: "all" },
+            { label: "Today", value: workflowStats.today, Icon: Calendar, color: "text-blue-600" },
+            { label: "Upcoming", value: workflowStats.upcoming, Icon: Clock, color: "text-green-600" },
+            { label: "Needs attention", value: workflowStats.needsAttention, Icon: ClipboardList, color: "text-amber-600" },
+            { label: "Displaced this month", value: workflowStats.displacedThisMonth, Icon: X, color: "text-rose-600" },
           ].map((stat) => (
             <div
               key={stat.label}
-              onClick={() => stat.tab && setActiveTab(stat.tab)}
-              className={`cursor-pointer relative p-2.5 rounded-xl border border-line bg-white shadow-xs hover:border-brand/30 transition-all ${stat.loading ? "animate-pulse" : ""}`}
+              className="relative rounded-xl border border-line bg-white p-3 shadow-xs"
             >
               <div className="flex items-center justify-between">
                 <p className={`font-mono text-2xl font-bold ${stat.color || "text-ink"}`}>
-                  {stat.loading ? (
-                    <span className="inline-block h-7 w-10 bg-line rounded-md"></span>
-                  ) : (
-                    stat.value
-                  )}
+                  {stat.value}
                 </p>
                 {stat.Icon && <stat.Icon size={18} className={stat.color ? `${stat.color} opacity-70` : "text-steel opacity-50"} />}
               </div>
@@ -610,9 +629,12 @@ function BookingRequests() {
             </div>
           ))}
         </div>
+        <p className="-mt-4 text-right text-xs text-slate-500">
+          Total bookings: {statsLoading ? "Loading…" : bookingStats.total ?? 0}
+        </p>
         {user?.role !== "admin" && (
           <p className="-mt-4 text-xs text-slate-500">
-            Counts include all barangays. Your requests show full details; other barangays’ requests show only resource, date/time, status, and barangay.
+            Counts reflect bookings available to your account. Other barangays’ requests show limited details.
           </p>
         )}
 
@@ -649,7 +671,12 @@ function BookingRequests() {
                   : "bg-white border border-line text-steel hover:bg-paper transition-colors"
               }`}
             >
-              Pending
+              Needs attention
+              {workflowStats.needsAttention > 0 && (
+                <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                  {workflowStats.needsAttention}
+                </span>
+              )}
             </button>
             <button
               onClick={() => setActiveTab("approved")}
@@ -659,7 +686,7 @@ function BookingRequests() {
                   : "bg-white border border-line text-steel hover:bg-paper transition-colors"
               }`}
             >
-              Approved
+              Confirmed
             </button>
             <button
               onClick={() => setActiveTab("rejected")}
@@ -669,7 +696,7 @@ function BookingRequests() {
                   : "bg-white border border-line text-steel hover:bg-paper transition-colors"
               }`}
             >
-              Rejected
+              Cancelled
             </button>
             <button
               onClick={() => setActiveTab("all")}
@@ -786,7 +813,9 @@ function BookingRequests() {
           )
         ) : filteredBookings.length === 0 ? (
           <div className="text-center py-12 border border-dashed border-line rounded-xl bg-gray-50/50">
-            <p className="text-[14px] text-steel italic">{getEmptyMessage()}</p>
+            <p className="text-[14px] text-steel">
+              {getBookingEmptyMessage(activeTab)}
+            </p>
           </div>
         ) : viewMode === "table" ? (
           <div className="w-full max-w-full overflow-x-auto rounded-xl border border-line bg-white">
@@ -820,7 +849,7 @@ function BookingRequests() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {filteredBookings.map((b) => {
+                {displayedBookings.map((b) => {
                   const bookingId = b.id || b.booking_id;
                   const isCrossBarangay = b.is_cross_barangay === true;
                   const resourceName = getBookingResourceNames(b).join(", ");
@@ -886,6 +915,11 @@ function BookingRequests() {
 
                   const isPendingItem =
                     (b.status || "").toLowerCase() === "pending";
+                  const isDisplaced = isDisplacedBooking(b);
+                  const isConfirmed =
+                    ["confirmed", "approved"].includes(
+                      (b.status || "").toLowerCase(),
+                    );
                   const isProcessing =
                     processingBooking?.id === String(bookingId);
                   const statusText = b.status || "pending";
@@ -927,6 +961,31 @@ function BookingRequests() {
                       </td>
                       <td className="max-w-[280px] whitespace-normal px-4 py-3 text-[13px] text-steel">
                         <div>{purposeValue}</div>
+                        {!isCrossBarangay && b.priority_category?.name && (
+                          <div className="mt-1 text-xs text-slate-600">
+                            {b.priority_category.name}
+                            {canModerate && (
+                              <span className="ml-1 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                                Tier {b.priority_tier ?? 4}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {isConfirmed && !isCrossBarangay && (
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                              Auto-confirmed
+                            </span>
+                          )}
+                          {canModerate && isDisplaced && (
+                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              Displaced by higher priority
+                              {b.displaced_at
+                                ? ` · ${formatDisplacementDate(b.displaced_at)}`
+                                : ""}
+                            </span>
+                          )}
+                        </div>
                         {destination && (
                           <div className="mt-1 text-xs">Destination: {destination}</div>
                         )}
@@ -970,6 +1029,16 @@ function BookingRequests() {
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex justify-end gap-1.5">
+                          {canModerate && isDisplaced && (
+                            <button
+                              type="button"
+                              disabled
+                              title="Undo displacement is not available yet."
+                              className="w-full cursor-not-allowed rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-semibold text-slate-400"
+                            >
+                              Undo displacement
+                            </button>
+                          )}
                           {canModerate && isPendingItem && (
                             <>
                               <button
@@ -1023,7 +1092,7 @@ function BookingRequests() {
           </div>
         ) : (
           // Card View
-          <div className="grid grid-cols-1 gap-4 w-full max-w-full sm:grid-cols-2 lg:grid-cols-4">{filteredBookings.map((b) => {
+          <div className="grid grid-cols-1 gap-4 w-full max-w-full sm:grid-cols-2 lg:grid-cols-4">{displayedBookings.map((b) => {
               const bookingId = b.id || b.booking_id;
               const isCrossBarangay = b.is_cross_barangay === true;
               const resourceNames = getBookingResourceNames(b);
@@ -1097,6 +1166,11 @@ function BookingRequests() {
 
               const isPendingItem =
                 (b.status || "").toLowerCase() === "pending";
+              const isDisplaced = isDisplacedBooking(b);
+              const isConfirmed =
+                ["confirmed", "approved"].includes(
+                  (b.status || "").toLowerCase(),
+                );
               const isProcessing =
                 processingBooking?.id === String(bookingId);
               const isApproving =
@@ -1186,6 +1260,21 @@ function BookingRequests() {
                         {resourceNames.length} resources
                       </span>
                     )}
+                    <div className="absolute bottom-2 left-2 z-10 flex flex-wrap gap-1">
+                      {isConfirmed && !isCrossBarangay && (
+                        <span className="rounded-full border border-emerald-100 bg-white/95 px-2 py-1 text-[9px] font-semibold text-emerald-700 shadow-sm">
+                          Auto-confirmed
+                        </span>
+                      )}
+                      {canModerate && isDisplaced && (
+                        <span className="rounded-full border border-amber-200 bg-white/95 px-2 py-1 text-[9px] font-semibold text-amber-800 shadow-sm">
+                          Displaced by higher priority
+                          {b.displaced_at
+                            ? ` · ${formatDisplacementDate(b.displaced_at)}`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex flex-1 flex-col p-3">
@@ -1198,15 +1287,19 @@ function BookingRequests() {
                           {resourceName}
                         </h3>
                       </div>
-                      {user?.role === "admin" && !isCrossBarangay && (
-                        <span
-                          title={b.priority_category?.name || "Regular priority"}
-                          className="shrink-0 rounded-full bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-700"
-                        >
-                          {b.priority_category?.name || "Purpose category"} · Tier {b.priority_tier ?? 4}
-                        </span>
-                      )}
                     </div>
+                    {!isCrossBarangay && b.priority_category?.name && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-medium text-slate-700">
+                          {b.priority_category.name}
+                        </span>
+                        {canModerate && (
+                          <span className="rounded-full bg-violet-50 px-2 py-1 text-[9px] font-semibold text-violet-700">
+                            Tier {b.priority_tier ?? 4}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[10px] font-medium text-slate-600">
                       <span className="inline-flex items-center gap-1.5">
@@ -1392,6 +1485,17 @@ function BookingRequests() {
                         <X size={14} /> Reject
                       </button>
                     </div>
+                  )}
+                  {canModerate && isDisplaced && (
+                    <button
+                      type="button"
+                      disabled
+                      title="Undo displacement is not available yet."
+                      onClick={(event) => event.stopPropagation()}
+                      className="mt-2 min-h-9 w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-400"
+                    >
+                      Undo displacement
+                    </button>
                   )}
                   </div>
                 </div>

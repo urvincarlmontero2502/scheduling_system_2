@@ -666,7 +666,8 @@ export default function DashboardLayout() {
         <header className="h-16 bg-white border-b border-slate-200 px-6 hidden md:flex items-center justify-between shrink-0 shadow-xs">
           <div className="flex flex-col min-w-0">
             <h1 className="text-[17px] font-semibold text-ink leading-tight">
-              {location.pathname.startsWith("/bookings") && "Bookings"}
+              {location.pathname.startsWith("/bookings") &&
+                "Booking Management"}
               {location.pathname.startsWith("/calendar") && "Schedule Calendar"}
               {location.pathname.startsWith("/resources") &&
                 "Facilities & Vehicles"}
@@ -685,7 +686,7 @@ export default function DashboardLayout() {
             </h1>
             <p className="text-[11px] text-steel leading-tight truncate">
               {location.pathname.startsWith("/bookings") &&
-                "Manage and review facility and vehicle reservation requests"}
+                "Track confirmed, cancelled, and displaced bookings"}
               {location.pathname.startsWith("/calendar") &&
                 "Interactive schedule of LGU facilities and vehicles"}
               {location.pathname.startsWith("/resources") &&
