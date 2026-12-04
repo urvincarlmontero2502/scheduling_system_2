@@ -1825,6 +1825,7 @@ class BookingConflictDetectionTest extends TestCase
 
         $this->assertNotEmpty($candidates);
         $this->assertNotSame('2026-12-02', $candidates[0]['start_date']);
+        $this->assertSame('2026-12-01', $candidates[0]['start_date']);
         $this->assertContains(
             '2026-12-02',
             array_column($candidates, 'start_date'),
