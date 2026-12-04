@@ -6,6 +6,7 @@ use App\Models\BookingRequest;
 use App\Models\Resource;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 
 class BookingAvailabilityService
 {
@@ -186,6 +187,10 @@ class BookingAvailabilityService
         string $startDate,
         string $endDate,
     ): ?array {
+        if (! Schema::hasTable('resource_blocked_periods')) {
+            return null;
+        }
+
         $blocked = $resource->blockedPeriods()
             ->whereDate('start_date', '<=', $endDate)
             ->whereDate('end_date', '>=', $startDate)
