@@ -90,7 +90,7 @@ class BookingConflictDetectionTest extends TestCase
                 'name' => 'Emergency response',
                 'description' => 'Immediate emergency response.',
                 'tier' => 1,
-                'applies_to' => 'facility',
+                'applies_to' => 'vehicle',
                 'safety_score' => 5,
                 'mandated_score' => 5,
                 'time_sensitivity_score' => 5,
@@ -362,6 +362,14 @@ class BookingConflictDetectionTest extends TestCase
                 'updated_at' => now(),
             ],
         ]);
+        DB::table('priority_categories')
+            ->where('id', 8)
+            ->update([
+                'safety_score' => 5,
+                'mandated_score' => 4,
+                'time_sensitivity_score' => 4,
+                'people_affected_score' => 5,
+            ]);
         Schema::create('resources', function (Blueprint $table) {
             $table->id('resource_id');
             $table->string('name');
@@ -518,7 +526,6 @@ class BookingConflictDetectionTest extends TestCase
         $this->assertSame([
             'class-academic',
             'community-event',
-            'emergency-response',
             'emergency-safety-training',
             'gad-activity',
             'government-mandated-activity',
@@ -529,6 +536,7 @@ class BookingConflictDetectionTest extends TestCase
             'sports-recreation',
         ], $facilitySlugs);
         $this->assertSame([
+            'emergency-response',
             'emergency-response-transport',
             'gad-activity-transport',
             'health-welfare-outreach-transport',
@@ -551,6 +559,12 @@ class BookingConflictDetectionTest extends TestCase
             ['vehicle'],
             array_values(array_unique(array_column($vehicleCategories, 'applies_to')))
         );
+        $emergencyResponse = collect($vehicleCategories)->firstWhere(
+            'slug',
+            'emergency-response',
+        );
+        $this->assertNotNull($emergencyResponse);
+        $this->assertSame(2, $emergencyResponse['id']);
         $this->assertSame([], array_intersect($facilitySlugs, $vehicleSlugs));
     }
 
@@ -571,7 +585,7 @@ class BookingConflictDetectionTest extends TestCase
 
         $this->assertCount(24, $categories);
         $this->assertSame(
-            array_merge(array_fill(0, 11, 'facility'), array_fill(0, 13, 'vehicle')),
+            array_merge(array_fill(0, 10, 'facility'), array_fill(0, 14, 'vehicle')),
             $resourceTypes
         );
 
@@ -1263,24 +1277,24 @@ class BookingConflictDetectionTest extends TestCase
     public function test_high_tier_booking_uses_its_category_score_without_document_review(): void
     {
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
-        $payload['priority_category_id'] = 2;
+        $payload['priority_category_id'] = 8;
 
         $this->postJson('/api/bookings', $payload)
             ->assertCreated()
             ->assertJsonPath('status', 'confirmed')
-            ->assertJsonPath('priority_score', 19);
+            ->assertJsonPath('priority_score', 18);
 
         $booking = DB::table('booking_request')->first();
         $this->assertDatabaseHas('booking_request', [
             'booking_id' => $booking->booking_id,
-            'priority_score' => 19,
+            'priority_score' => 18,
         ]);
     }
 
     public function test_priority_document_upload_is_rejected(): void
     {
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
-        $payload['priority_category_id'] = 2;
+        $payload['priority_category_id'] = 8;
         $payload['priority_document'] = UploadedFile::fake()->create(
             'emergency.pdf',
             20,
@@ -1305,12 +1319,12 @@ class BookingConflictDetectionTest extends TestCase
             '11:00'
         );
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
-        $payload['priority_category_id'] = 2;
+        $payload['priority_category_id'] = 8;
 
         $this->postJson('/api/bookings', $payload)
             ->assertCreated()
             ->assertJsonPath('status', 'confirmed')
-            ->assertJsonPath('priority_score', 19)
+            ->assertJsonPath('priority_score', 18)
             ->assertJsonPath('priority_decision', 'higher_tier_priority_bump');
 
         $this->assertDatabaseHas('booking_request', [
@@ -1337,7 +1351,7 @@ class BookingConflictDetectionTest extends TestCase
             '08:00',
             '11:00'
         );
-        $existingBooking->update(['priority_category_id' => 2]);
+        $existingBooking->update(['priority_category_id' => 8]);
         $payload = $this->bookingPayload('2026-11-03', '2026-11-03', '08:00', '11:00');
         $payload['priority_category_id'] = 3;
 
@@ -1361,9 +1375,9 @@ class BookingConflictDetectionTest extends TestCase
             '08:00',
             '11:00'
         );
-        $existingBooking->update(['priority_category_id' => 2]);
+        $existingBooking->update(['priority_category_id' => 8]);
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
-        $payload['priority_category_id'] = 2;
+        $payload['priority_category_id'] = 8;
 
         $this->postJson('/api/bookings', $payload)
             ->assertConflict()
