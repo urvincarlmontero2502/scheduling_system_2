@@ -16,11 +16,20 @@ return new class extends Migration
             ->where('applies_to', 'all')
             ->update(['applies_to' => 'facility']);
 
-        Schema::table('priority_categories', function (Blueprint $table) {
-            $table->enum('applies_to', ['facility', 'vehicle'])
-                ->default('facility')
-                ->change();
-        });
+        if (DB::connection()->getDriverName() === 'pgsql') {
+            DB::statement('ALTER TABLE priority_categories DROP CONSTRAINT IF EXISTS priority_categories_applies_to_check');
+            DB::statement('ALTER TABLE priority_categories ALTER COLUMN applies_to TYPE VARCHAR(255)');
+            DB::statement("ALTER TABLE priority_categories ALTER COLUMN applies_to SET DEFAULT 'facility'");
+            DB::statement(
+                "ALTER TABLE priority_categories ADD CONSTRAINT priority_categories_applies_to_check CHECK (applies_to IN ('facility', 'vehicle'))"
+            );
+        } else {
+            Schema::table('priority_categories', function (Blueprint $table) {
+                $table->enum('applies_to', ['facility', 'vehicle'])
+                    ->default('facility')
+                    ->change();
+            });
+        }
 
         $now = now();
         DB::table('priority_categories')->insert([
@@ -126,6 +135,10 @@ return new class extends Migration
                 'personal-other-vehicle-use',
             ])
             ->delete();
+
+        if (DB::connection()->getDriverName() === 'pgsql') {
+            DB::statement('ALTER TABLE priority_categories DROP CONSTRAINT IF EXISTS priority_categories_applies_to_check');
+        }
 
         Schema::table('priority_categories', function (Blueprint $table) {
             $table->string('applies_to')->default('all')->change();

@@ -1,0 +1,92 @@
+name: PostgreSQL booking override
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/postgresql-booking-override.yml'
+      - 'scheduler-backend/**'
+      - 'start.sh'
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/postgresql-booking-override.yml'
+      - 'scheduler-backend/**'
+      - 'start.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  booking-override:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: scheduler_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d scheduler_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    defaults:
+      run:
+        working-directory: scheduler-backend
+    env:
+      APP_ENV: testing
+      APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: scheduler_test
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      PGPASSWORD: postgres
+      REQUIRE_POSTGRES_TESTS: '1'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: bcmath, curl, gd, mbstring, pdo_pgsql, xml, zip
+          coverage: none
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Prepare PostgreSQL roles and apply-test database
+        run: |
+          psql --host=127.0.0.1 --username=postgres --dbname=scheduler_test --set=ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+              CREATE ROLE anon NOLOGIN;
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+              CREATE ROLE authenticated NOLOGIN;
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+              CREATE ROLE service_role NOLOGIN;
+            END IF;
+          END
+          $$;
+          SQL
+          psql --host=127.0.0.1 --username=postgres --dbname=scheduler_test --set=ON_ERROR_STOP=1 \
+            --command='CREATE DATABASE scheduler_apply_test OWNER postgres'
+
+      - name: Migrate a fresh PostgreSQL database and verify relocation schema
+        run: |
+          php artisan migrate:fresh --force
+          php artisan test --compact tests/Feature/PriorityEventSchemaTest.php
+
+      - name: Exercise relocation apply on PostgreSQL
+        run: |
+          DB_DATABASE=scheduler_apply_test php artisan test --compact tests/Feature/BookingConflictDetectionTest.php --filter=test_super_admin_reallocation_moves_annual_event_and_confirms_booking_atomically
+          DB_DATABASE=scheduler_apply_test php artisan test --compact tests/Feature/BookingConflictDetectionTest.php --filter=test_super_admin_reallocation_returns_request_id_and_structured_log_on_apply_failure

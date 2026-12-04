@@ -25,7 +25,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 class BookingController extends Controller
 {
@@ -501,6 +503,9 @@ class BookingController extends Controller
 
     public function store(Request $request)
     {
+        $requestId = (string) Str::uuid();
+        $relocationApplyFailureLogged = false;
+
         try {
             $request->validate([
                 'priority_category_id' => ['required', 'integer', 'exists:priority_categories,id'],
@@ -715,11 +720,20 @@ class BookingController extends Controller
             $decisionWindowSeconds = $decisionService->windowSeconds();
 
             if ($user->isAdmin() && array_key_exists('special_event_relocations', $validated)) {
-                $overrideResult = app(PriorityEventApplier::class)->applyBookingOverride(
-                    $user,
-                    $validated,
-                    $resourceIds,
-                );
+                $priorityEventApplier = app(PriorityEventApplier::class);
+                try {
+                    $overrideResult = $priorityEventApplier->applyBookingOverride(
+                        $user,
+                        $validated,
+                        $resourceIds,
+                        $requestId,
+                    );
+                } catch (ValidationException $e) {
+                    throw $e;
+                } catch (Throwable $e) {
+                    $relocationApplyFailureLogged = true;
+                    throw $e;
+                }
                 if (! ($overrideResult['applied'] ?? false)) {
                     $newBookingSlot = [
                         'resource_ids' => $resourceIds,
@@ -1120,10 +1134,17 @@ class BookingController extends Controller
             throw $e;
         } catch (HttpResponseException $e) {
             throw $e;
-        } catch (Exception $e) {
-            Log::error('Failed to create booking: '.$e->getMessage());
+        } catch (Throwable $e) {
+            if (! $relocationApplyFailureLogged) {
+                Log::error('Failed to create booking: '.$e->getMessage(), [
+                    'request_id' => $requestId,
+                ]);
+            }
 
-            return response()->json(['message' => 'Failed to create booking. Please try again.'], 500);
+            return response()->json([
+                'message' => 'Failed to create booking. Please try again.',
+                'request_id' => $requestId,
+            ], 500)->header('X-Request-ID', $requestId);
         }
     }
 
