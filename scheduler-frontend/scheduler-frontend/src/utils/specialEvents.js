@@ -44,7 +44,20 @@ export function isRecurringSpecialEventDate(dateString, templates = []) {
     );
     const start = startMonth * 100 + startDay;
     const end = endMonth * 100 + endDay;
+    if (year < startYear || monthDay < start || monthDay > end) {
+      return false;
+    }
 
-    return year >= startYear && monthDay >= start && monthDay <= end;
+    const movedResourceIds = new Set(
+      (template.moved_slots || [])
+        .filter((slot) => String(slot.date || "").slice(0, 10) === dateString)
+        .map((slot) => String(slot.resource_id)),
+    );
+    const resourceIds = (template.resource_ids || []).map(String);
+
+    return (
+      resourceIds.length === 0 ||
+      resourceIds.some((resourceId) => !movedResourceIds.has(resourceId))
+    );
   });
 }

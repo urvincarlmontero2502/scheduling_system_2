@@ -169,6 +169,19 @@ class SpecialEventTemplateController extends Controller
             ->orderBy('name')
             ->get(['resource_id', 'name', 'type'])
             ->values();
+        $movedSlots = Schema::hasTable('special_event_moves')
+            ? DB::table('special_event_moves')
+                ->where('template_id', $template->id)
+                ->orderBy('original_date')
+                ->orderBy('original_resource_id')
+                ->get(['original_resource_id', 'original_date'])
+                ->map(fn (object $move): array => [
+                    'resource_id' => (int) $move->original_resource_id,
+                    'date' => (string) $move->original_date,
+                ])
+                ->values()
+                ->all()
+            : [];
 
         return [
             'id' => $template->id,
@@ -182,6 +195,7 @@ class SpecialEventTemplateController extends Controller
             'end_date' => $this->annualDate($template->start_year, $template->end_month, $template->end_day),
             'resource_ids' => $resourceIds,
             'resources' => $resources,
+            'moved_slots' => $movedSlots,
         ];
     }
 

@@ -18,6 +18,7 @@ class SpecialEventTemplateTest extends TestCase
     {
         parent::setUp();
 
+        Schema::dropIfExists('special_event_moves');
         Schema::dropIfExists('booking_request');
         Schema::dropIfExists('special_event_templates');
         Schema::dropIfExists('resources');
@@ -51,6 +52,12 @@ class SpecialEventTemplateTest extends TestCase
             $table->json('resource_ids');
             $table->timestamps();
             $table->softDeletes();
+        });
+
+        Schema::create('special_event_moves', function (Blueprint $table) {
+            $table->unsignedBigInteger('template_id')->nullable();
+            $table->unsignedBigInteger('original_resource_id');
+            $table->date('original_date');
         });
 
         Schema::create('booking_request', function (Blueprint $table) {
@@ -141,6 +148,22 @@ class SpecialEventTemplateTest extends TestCase
             ->assertJsonPath('0.name', 'Municipal Foundation Day')
             ->assertJsonPath('0.resources.0.resource_id', 1)
             ->assertJsonPath('0.resources.0.name', 'Municipal Gymnasium');
+    }
+
+    public function test_admin_can_list_recurring_event_slots_moved_off_their_template_dates(): void
+    {
+        $templateId = $this->createEventTemplate();
+
+        DB::table('special_event_moves')->insert([
+            'template_id' => $templateId,
+            'original_resource_id' => 1,
+            'original_date' => '2026-07-21',
+        ]);
+
+        $this->getJson('/api/special-events')
+            ->assertOk()
+            ->assertJsonPath('0.moved_slots.0.resource_id', 1)
+            ->assertJsonPath('0.moved_slots.0.date', '2026-07-21');
     }
 
     public function test_first_template_seed_links_existing_reservations_without_duplicates(): void
