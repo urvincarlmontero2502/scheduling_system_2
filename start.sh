@@ -30,6 +30,9 @@ php artisan migrate --path=database/migrations/2026_11_18_000002_add_remember_to
 php artisan migrate --path=database/migrations/2026_11_18_000003_revoke_legacy_spa_tokens.php --force
 php artisan migrate --path=database/migrations/2026_11_23_000002_ensure_password_resets_table.php --force
 
+# Apply booking decision-window schema before the remaining migration batch.
+php artisan migrate --path=database/migrations/2026_12_05_000001_add_booking_decision_window_fields.php --force
+
 # Run remaining migrations. Keep stderr visible and warn if a legacy migration
 # prevents the rest of the batch from completing.
 php artisan migrate --force || echo "Migrations completed (some may have already run)"

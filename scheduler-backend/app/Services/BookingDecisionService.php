@@ -12,11 +12,24 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schema;
 
 class BookingDecisionService
 {
     public function windowSeconds(): int
     {
+        if (
+            ! Schema::hasTable('system_settings')
+            || ! Schema::hasTable('booking_request')
+            || ! Schema::hasColumns('booking_request', [
+                'decision_at',
+                'cancellation_reason',
+                'resolution_suggestions',
+            ])
+        ) {
+            return 0;
+        }
+
         $value = DB::table('system_settings')
             ->where('key', 'booking_decision_window_seconds')
             ->value('value');
@@ -41,6 +54,17 @@ class BookingDecisionService
 
     public function resolveDueGroups(?array $resourceIds = null): int
     {
+        if (
+            ! Schema::hasTable('booking_request')
+            || ! Schema::hasColumns('booking_request', [
+                'decision_at',
+                'cancellation_reason',
+                'resolution_suggestions',
+            ])
+        ) {
+            return 0;
+        }
+
         $dueBookings = BookingRequest::query()
             ->where('status', 'processing')
             ->whereNotNull('decision_at')
