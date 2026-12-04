@@ -589,6 +589,161 @@ class BookingConflictDetectionTest extends TestCase
         }
     }
 
+    public function test_admin_bulk_priority_category_update_recalculates_once_and_logs_old_and_new_scores(): void
+    {
+        Sanctum::actingAs($this->createAdmin());
+        $booking = $this->createBooking(
+            'pending',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00',
+        );
+        DB::table('booking_request')
+            ->where('booking_id', $booking->booking_id)
+            ->update([
+                'priority_category_id' => 2,
+                'priority_score' => 1,
+            ]);
+
+        $priorityService = \Mockery::mock(BookingPriorityService::class)->makePartial();
+        $priorityService->shouldReceive('recalculateAll')->once()->passthru();
+        $this->app->instance(BookingPriorityService::class, $priorityService);
+
+        $this->putJson('/api/admin/priority-categories', [
+            'categories' => [
+                [
+                    'id' => 2,
+                    'safety_score' => 4,
+                    'mandated_score' => 3,
+                    'time_sensitivity_score' => 2,
+                    'people_affected_score' => 1,
+                ],
+                [
+                    'id' => 5,
+                    'safety_score' => 3,
+                    'mandated_score' => 2,
+                    'time_sensitivity_score' => 1,
+                    'people_affected_score' => 4,
+                ],
+            ],
+        ])
+            ->assertOk()
+            ->assertJsonCount(2)
+            ->assertJsonPath('0.safety_score', 4)
+            ->assertJsonPath('1.people_affected_score', 4);
+
+        $this->assertDatabaseHas('priority_categories', [
+            'id' => 2,
+            'safety_score' => 4,
+            'mandated_score' => 3,
+            'time_sensitivity_score' => 2,
+            'people_affected_score' => 1,
+        ]);
+        $this->assertDatabaseHas('priority_categories', [
+            'id' => 5,
+            'safety_score' => 3,
+            'mandated_score' => 2,
+            'time_sensitivity_score' => 1,
+            'people_affected_score' => 4,
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $booking->booking_id,
+            'priority_score' => 10,
+        ]);
+
+        $activityLog = DB::table('activity_logs')
+            ->where('action', 'priority_category.bulk_updated')
+            ->first();
+        $this->assertNotNull($activityLog);
+        $properties = json_decode($activityLog->properties, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame([
+            'category_id' => 2,
+            'name' => 'Emergency response',
+            'old' => [
+                'safety_score' => 5,
+                'mandated_score' => 5,
+                'time_sensitivity_score' => 5,
+                'people_affected_score' => 4,
+            ],
+            'new' => [
+                'safety_score' => 4,
+                'mandated_score' => 3,
+                'time_sensitivity_score' => 2,
+                'people_affected_score' => 1,
+            ],
+        ], $properties['categories'][0]);
+    }
+
+    public function test_invalid_bulk_priority_category_score_changes_nothing(): void
+    {
+        Sanctum::actingAs($this->createAdmin());
+
+        $this->putJson('/api/admin/priority-categories', [
+            'categories' => [
+                [
+                    'id' => 2,
+                    'safety_score' => 4,
+                    'mandated_score' => 3,
+                    'time_sensitivity_score' => 2,
+                    'people_affected_score' => 1,
+                ],
+                [
+                    'id' => 5,
+                    'safety_score' => 6,
+                    'mandated_score' => 2,
+                    'time_sensitivity_score' => 1,
+                    'people_affected_score' => 4,
+                ],
+            ],
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['categories.1.safety_score']);
+
+        $this->assertDatabaseHas('priority_categories', [
+            'id' => 2,
+            'safety_score' => 5,
+            'mandated_score' => 5,
+            'time_sensitivity_score' => 5,
+            'people_affected_score' => 4,
+        ]);
+        $this->assertDatabaseHas('priority_categories', [
+            'id' => 5,
+            'safety_score' => 0,
+            'mandated_score' => 0,
+            'time_sensitivity_score' => 0,
+            'people_affected_score' => 0,
+        ]);
+        $this->assertDatabaseMissing('activity_logs', [
+            'action' => 'priority_category.bulk_updated',
+        ]);
+    }
+
+    public function test_non_admin_cannot_bulk_update_priority_categories(): void
+    {
+        Sanctum::actingAs($this->user);
+
+        $this->putJson('/api/admin/priority-categories', [
+            'categories' => [
+                [
+                    'id' => 2,
+                    'safety_score' => 4,
+                    'mandated_score' => 3,
+                    'time_sensitivity_score' => 2,
+                    'people_affected_score' => 1,
+                ],
+            ],
+        ])->assertForbidden();
+
+        $this->assertDatabaseHas('priority_categories', [
+            'id' => 2,
+            'safety_score' => 5,
+            'mandated_score' => 5,
+            'time_sensitivity_score' => 5,
+            'people_affected_score' => 4,
+        ]);
+    }
+
     public function test_categories_endpoint_returns_422_when_resource_type_is_missing(): void
     {
         $this->getJson('/api/priority-categories')

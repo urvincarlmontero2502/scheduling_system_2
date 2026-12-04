@@ -216,6 +216,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/priority-categories', [PriorityCategoryController::class, 'index']);
     Route::get('/admin/priority-categories', [PriorityCategoryController::class, 'adminIndex'])
         ->middleware('admin');
+    Route::put('/admin/priority-categories', [PriorityCategoryController::class, 'bulkUpdate'])
+        ->middleware('admin');
     Route::put('/admin/priority-categories/{category}', [PriorityCategoryController::class, 'update'])
         ->middleware('admin');
 

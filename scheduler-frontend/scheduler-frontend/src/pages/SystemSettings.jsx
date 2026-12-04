@@ -9,6 +9,14 @@ import {
 } from "lucide-react";
 import * as api from "../api/endpoints";
 import { useAuth } from "../context/AuthContext";
+import {
+  calculatePriorityCategoryTotal,
+  filterPriorityCategoriesByType,
+  getChangedPriorityCategories,
+  isPriorityCategoryScoreValid,
+  PRIORITY_SCORE_FIELDS,
+  restorePriorityCategories,
+} from "../utils/priorityRubric";
 
 const REMINDER_OPTIONS = [
   { days: 1, title: "1 day before" },
@@ -30,7 +38,18 @@ export default function SystemSettings() {
   const [priorityLoading, setPriorityLoading] = useState(false);
   const [priorityError, setPriorityError] = useState("");
   const [prioritySuccess, setPrioritySuccess] = useState("");
-  const [savingCategoryId, setSavingCategoryId] = useState(null);
+  const [savedPriorityCategories, setSavedPriorityCategories] = useState([]);
+  const [activePriorityCategoryType, setActivePriorityCategoryType] =
+    useState("facility");
+  const [savingPriorityCategories, setSavingPriorityCategories] = useState(false);
+  const changedPriorityCategories = getChangedPriorityCategories(
+    priorityCategories,
+    savedPriorityCategories,
+  );
+  const hasUnsavedPriorityChanges = changedPriorityCategories.length > 0;
+  const priorityScoresAreValid = priorityCategories.every(
+    isPriorityCategoryScoreValid,
+  );
 
   useEffect(() => {
     if (user?.role !== "admin") {
@@ -74,9 +93,11 @@ export default function SystemSettings() {
     api.fetchAdminPriorityCategories()
       .then((categoriesResponse) => {
         if (!active) return;
-        setPriorityCategories(
-          Array.isArray(categoriesResponse.data) ? categoriesResponse.data : [],
-        );
+        const categories = Array.isArray(categoriesResponse.data)
+          ? categoriesResponse.data
+          : [];
+        setPriorityCategories(categories);
+        setSavedPriorityCategories(restorePriorityCategories(categories));
       })
       .catch((requestError) => {
         if (active) {
@@ -94,6 +115,56 @@ export default function SystemSettings() {
     };
   }, [user?.role]);
 
+  useEffect(() => {
+    if (!hasUnsavedPriorityChanges) return undefined;
+
+    const warnBeforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    const warnBeforeRouteNavigation = (event) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey ||
+        !(event.target instanceof Element)
+      ) {
+        return;
+      }
+
+      const link = event.target.closest("a[href]");
+      if (!link || link.target === "_blank" || link.hasAttribute("download")) {
+        return;
+      }
+
+      const destination = new URL(link.href, window.location.href);
+      if (
+        destination.origin !== window.location.origin ||
+        destination.href === window.location.href
+      ) {
+        return;
+      }
+
+      if (
+        !window.confirm(
+          "You have unsaved category score changes. Leave without saving?",
+        )
+      ) {
+        event.preventDefault();
+      }
+    };
+
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    document.addEventListener("click", warnBeforeRouteNavigation, true);
+    return () => {
+      window.removeEventListener("beforeunload", warnBeforeUnload);
+      document.removeEventListener("click", warnBeforeRouteNavigation, true);
+    };
+  }, [hasUnsavedPriorityChanges]);
+
   const updateCategoryScore = (categoryId, field, value) => {
     setPriorityCategories((current) =>
       current.map((category) =>
@@ -105,28 +176,48 @@ export default function SystemSettings() {
     setPrioritySuccess("");
   };
 
-  const saveCategoryScores = async (category) => {
-    setSavingCategoryId(category.id);
+  const saveCategoryScores = async () => {
+    if (
+      changedPriorityCategories.length === 0 ||
+      !priorityScoresAreValid ||
+      !window.confirm(
+        "Changing scores recalculates priority for existing bookings.",
+      )
+    ) {
+      return;
+    }
+
+    setSavingPriorityCategories(true);
     setPriorityError("");
     setPrioritySuccess("");
     try {
-      const { data } = await api.updatePriorityCategory(category.id, {
-        safety_score: Number(category.safety_score),
-        mandated_score: Number(category.mandated_score),
-        time_sensitivity_score: Number(category.time_sensitivity_score),
-        people_affected_score: Number(category.people_affected_score),
-      });
+      const categories = changedPriorityCategories.map((category) => ({
+        id: category.id,
+        ...Object.fromEntries(
+          PRIORITY_SCORE_FIELDS.map((field) => [
+            field,
+            Number(category[field]),
+          ]),
+        ),
+      }));
+      const { data } = await api.updatePriorityCategories(categories);
+      const updatedById = new Map(data.map((category) => [category.id, category]));
       setPriorityCategories((current) =>
-        current.map((item) => (item.id === data.id ? data : item)),
+        current.map((category) => updatedById.get(category.id) ?? category),
       );
-      setPrioritySuccess(`${category.name} rubric saved; booking scores recalculated.`);
+      setSavedPriorityCategories((current) =>
+        current.map((category) => updatedById.get(category.id) ?? category),
+      );
+      setPrioritySuccess(
+        `${data.length} categories updated; booking scores recalculated.`,
+      );
     } catch (requestError) {
       setPriorityError(
         requestError.response?.data?.message ||
-          `Could not save the ${category.name} rubric.`,
+          "Could not save category scores.",
       );
     } finally {
-      setSavingCategoryId(null);
+      setSavingPriorityCategories(false);
     }
   };
 
@@ -161,7 +252,11 @@ export default function SystemSettings() {
   }
 
   return (
-    <section className="mx-auto max-w-5xl space-y-6">
+    <section
+      className={`mx-auto max-w-5xl space-y-6 ${
+        hasUnsavedPriorityChanges ? "pb-24" : ""
+      }`}
+    >
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <div className="flex items-start gap-4">
           <div className="rounded-xl bg-brand-light p-3 text-brand-dark">
@@ -280,7 +375,7 @@ export default function SystemSettings() {
               Category scoring rubric
             </h2>
             <p className="mt-1 text-sm leading-6 text-slate-600">
-              Each category score is the sum of four rubric values (0–5). Changes recalculate booking scores. Required-document categories remain at regular priority until verified.
+              Each category score is the sum of four rubric values (0–5). Changes recalculate booking scores.
             </p>
           </div>
         </div>
@@ -300,102 +395,205 @@ export default function SystemSettings() {
         {priorityLoading ? (
           <p className="mt-5 text-sm text-slate-500">Loading priority settings…</p>
         ) : (
-          <div className="mt-5 space-y-4">
-            {[
-              { type: "facility", label: "Facility" },
-              { type: "vehicle", label: "Vehicle" },
-            ].map(({ type, label }) => {
-              const categories = priorityCategories.filter(
-                (category) => category.applies_to === type,
-              );
+          <div className="mt-5">
+            <div
+              role="tablist"
+              aria-label="Priority category type"
+              className="flex border-b border-slate-200"
+            >
+              {[
+                { type: "facility", label: "Facility categories" },
+                { type: "vehicle", label: "Vehicle categories" },
+              ].map(({ type, label }) => {
+                const count = filterPriorityCategoriesByType(
+                  priorityCategories,
+                  type,
+                ).length;
 
-              return (
-                <section
-                  key={type}
-                  aria-labelledby={`priority-${type}-categories`}
-                >
-                  <h3
-                    id={`priority-${type}-categories`}
-                    className="text-sm font-semibold text-slate-800"
+                return (
+                  <button
+                    key={type}
+                    type="button"
+                    role="tab"
+                    id={`priority-${type}-tab`}
+                    aria-selected={activePriorityCategoryType === type}
+                    aria-controls="priority-category-panel"
+                    onClick={() => setActivePriorityCategoryType(type)}
+                    className={`-mb-px border-b-2 px-4 py-3 text-sm font-semibold transition ${
+                      activePriorityCategoryType === type
+                        ? "border-brand text-brand-dark"
+                        : "border-transparent text-slate-500 hover:text-slate-700"
+                    }`}
                   >
-                    {label} categories
-                  </h3>
-                  {categories.length === 0 ? (
-                    <p className="mt-2 text-sm text-slate-500">
-                      No {label.toLowerCase()} categories are configured.
-                    </p>
-                  ) : (
-                    <div className="mt-3 space-y-4">
-                      {categories.map((category) => (
-                        <div
+                    {label}{" "}
+                    <span className="ml-1 rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              id="priority-category-panel"
+              role="tabpanel"
+              aria-labelledby={`priority-${activePriorityCategoryType}-tab`}
+              className="mt-4 overflow-x-auto"
+            >
+              {filterPriorityCategoriesByType(
+                priorityCategories,
+                activePriorityCategoryType,
+              ).length === 0 ? (
+                <p className="py-5 text-sm text-slate-500">
+                  No {activePriorityCategoryType} categories are configured.
+                </p>
+              ) : (
+                <table className="w-full min-w-[760px] border-collapse text-left">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      <th scope="col" className="px-3 py-2">
+                        Category
+                      </th>
+                      <th scope="col" className="px-2 py-2 text-center">
+                        Safety
+                      </th>
+                      <th scope="col" className="px-2 py-2 text-center">
+                        Mandated
+                      </th>
+                      <th scope="col" className="px-2 py-2 text-center">
+                        Time sensitivity
+                      </th>
+                      <th scope="col" className="px-2 py-2 text-center">
+                        People affected
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-right">
+                        Total
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filterPriorityCategoriesByType(
+                      priorityCategories,
+                      activePriorityCategoryType,
+                    ).map((category) => {
+                      const isEdited = changedPriorityCategories.some(
+                        (changedCategory) => changedCategory.id === category.id,
+                      );
+                      const total = calculatePriorityCategoryTotal(category);
+
+                      return (
+                        <tr
                           key={category.id}
-                          className="rounded-xl border border-slate-200 p-4"
+                          className={
+                            isEdited ? "bg-amber-50/70" : "bg-white"
+                          }
                         >
-                          <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-                            <div>
-                              <h4 className="text-sm font-semibold text-slate-800">
-                                Tier {category.tier}: {category.name}
-                              </h4>
-                              <p className="mt-1 text-xs text-slate-500">
-                                {category.description}
-                              </p>
+                          <th scope="row" className="max-w-[280px] px-3 py-2.5 text-left">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-semibold text-slate-800">
+                                {category.name}
+                              </span>
+                              <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                Tier {category.tier}
+                              </span>
                             </div>
-                            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
-                              Total: {category.weight}
-                            </span>
-                          </div>
-                          <div className="grid gap-3 sm:grid-cols-4">
-                            {[
-                              ["safety_score", "Safety"],
-                              ["mandated_score", "Mandated"],
-                              ["time_sensitivity_score", "Time sensitivity"],
-                              ["people_affected_score", "People affected"],
-                            ].map(([field, fieldLabel]) => (
-                              <label
-                                key={field}
-                                className="text-xs font-medium text-slate-600"
-                              >
-                                {fieldLabel}
-                                <input
-                                  type="number"
-                                  min="0"
-                                  max="5"
-                                  value={category[field]}
-                                  onChange={(event) =>
-                                    updateCategoryScore(
-                                      category.id,
-                                      field,
-                                      event.target.value,
-                                    )
-                                  }
-                                  className="mt-1 block w-full rounded-md border border-slate-300 px-2.5 py-2 text-sm text-slate-800 outline-none focus:border-brand"
-                                />
-                              </label>
-                            ))}
-                          </div>
-                          <div className="mt-3 flex justify-end">
-                            <button
-                              type="button"
-                              disabled={savingCategoryId === category.id}
-                              onClick={() => saveCategoryScores(category)}
-                              className="inline-flex items-center gap-2 rounded-lg bg-brand px-3 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                            <p
+                              className="mt-0.5 truncate text-xs font-normal text-slate-500"
+                              title={category.description}
                             >
-                              <Save size={14} />
-                              {savingCategoryId === category.id
-                                ? "Saving…"
-                                : "Save rubric"}
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-              );
-            })}
+                              {category.description}
+                            </p>
+                          </th>
+                          {[
+                            ["safety_score", "Safety"],
+                            ["mandated_score", "Mandated"],
+                            ["time_sensitivity_score", "Time sensitivity"],
+                            ["people_affected_score", "People affected"],
+                          ].map(([field, fieldLabel]) => (
+                            <td key={field} className="px-2 py-2 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                max="5"
+                                step="1"
+                                inputMode="numeric"
+                                aria-label={`${category.name} ${fieldLabel}`}
+                                aria-invalid={
+                                  !isPriorityCategoryScoreValid(category)
+                                }
+                                value={category[field]}
+                                onChange={(event) =>
+                                  updateCategoryScore(
+                                    category.id,
+                                    field,
+                                    event.target.value,
+                                  )
+                                }
+                                className={`w-14 rounded-md border px-1.5 py-1.5 text-center text-sm text-slate-800 outline-none focus:border-brand focus:ring-1 focus:ring-brand ${
+                                  isPriorityCategoryScoreValid(category)
+                                    ? "border-slate-300"
+                                    : "border-red-400 bg-red-50"
+                                }`}
+                              />
+                            </td>
+                          ))}
+                          <td className="px-3 py-2 text-right text-sm font-semibold tabular-nums text-slate-800">
+                            {total ?? "—"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
         )}
       </div>
+
+      {hasUnsavedPriorityChanges && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-8px_20px_-16px_rgba(15,23,42,0.5)] backdrop-blur">
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-4">
+            <p className="text-sm font-medium text-slate-700">
+              {changedPriorityCategories.length}{" "}
+              {changedPriorityCategories.length === 1
+                ? "category changed"
+                : "categories changed"}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPriorityCategories(
+                    restorePriorityCategories(savedPriorityCategories),
+                  );
+                  setPriorityError("");
+                  setPrioritySuccess("");
+                }}
+                disabled={savingPriorityCategories}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                onClick={saveCategoryScores}
+                disabled={
+                  savingPriorityCategories ||
+                  !priorityScoresAreValid ||
+                  changedPriorityCategories.length === 0
+                }
+                className="inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Save size={16} />
+                {savingPriorityCategories
+                  ? "Saving..."
+                  : `Save changes (${changedPriorityCategories.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </section>
   );

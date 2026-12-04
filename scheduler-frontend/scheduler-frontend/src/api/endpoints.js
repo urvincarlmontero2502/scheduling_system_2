@@ -51,6 +51,8 @@ export const rejectBookingRemovalRequest = (id) =>
   client.post(`/booking-removal-requests/${id}/reject`);
 export const fetchAdminPriorityCategories = () =>
   client.get("/admin/priority-categories");
+export const updatePriorityCategories = (categories) =>
+  client.put("/admin/priority-categories", { categories });
 export const updatePriorityCategory = (id, scores) =>
   client.put(`/admin/priority-categories/${id}`, scores);
 
