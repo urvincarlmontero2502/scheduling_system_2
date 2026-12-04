@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
@@ -122,5 +123,36 @@ class PriorityEventSchemaTest extends TestCase
         }
 
         $this->assertSame(false, Schema::hasColumn('booking_priority_audits', 'document_status'));
+    }
+
+    public function test_postgresql_priority_category_resource_type_constraint_is_preserved(): void
+    {
+        $driver = DB::connection()->getDriverName();
+        if (getenv('REQUIRE_POSTGRES_TESTS') === '1') {
+            $this->assertSame('pgsql', $driver);
+        } elseif ($driver !== 'pgsql') {
+            $this->markTestSkipped('This migration compatibility test runs against PostgreSQL in CI.');
+        }
+
+        try {
+            DB::table('priority_categories')->insert([
+                'slug' => 'invalid-applies-to-test',
+                'name' => 'Invalid applies-to test',
+                'description' => 'Must be rejected by the resource-type constraint.',
+                'tier' => 4,
+                'applies_to' => 'invalid',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } catch (QueryException $exception) {
+            $this->assertStringContainsString(
+                'priority_categories_applies_to_check',
+                $exception->getMessage(),
+            );
+
+            return;
+        }
+
+        $this->fail('PostgreSQL accepted an unsupported priority-category resource type.');
     }
 }
