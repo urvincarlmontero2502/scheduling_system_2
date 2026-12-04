@@ -33,12 +33,13 @@ import {
 } from "lucide-react";
 import PriorityCategoryPicker from "./PriorityCategoryPicker";
 import SpecialEventOverrideResult from "./SpecialEventOverrideResult";
-import SpecialEventReallocationPicker, {
-  canConfirmSpecialEventReallocation,
-} from "./SpecialEventReallocationPicker";
+import SpecialEventReallocationPicker from "./SpecialEventReallocationPicker";
 import {
   appendSpecialEventRelocations,
   createBookingFormData,
+  createDefaultSpecialEventReallocationChoices,
+  createSpecialEventReallocationState,
+  shouldShowBookingConflict,
 } from "../utils/specialEventReallocationUi.js";
 
 // Helper: robustly extract date parts from various formats
@@ -124,6 +125,10 @@ export default function VehicleBookingModal({
   const [reallocationPlan, setReallocationPlan] = useState(null);
   const [reallocationChoices, setReallocationChoices] = useState({});
   const [reallocationSubmission, setReallocationSubmission] = useState(null);
+  const [reallocationDialogOpen, setReallocationDialogOpen] = useState(false);
+  const [relocationMonth, setRelocationMonth] = useState("");
+  const [reallocationNotice, setReallocationNotice] = useState("");
+  const [refreshingReallocation, setRefreshingReallocation] = useState(false);
   const [appliedOverride, setAppliedOverride] = useState(null);
   const [overrideUndoState, setOverrideUndoState] = useState(null);
   const [undoingOverride, setUndoingOverride] = useState(false);
@@ -145,6 +150,9 @@ export default function VehicleBookingModal({
     setReallocationPlan(null);
     setReallocationChoices({});
     setReallocationSubmission(null);
+    setReallocationDialogOpen(false);
+    setRelocationMonth("");
+    setReallocationNotice("");
     setAppliedOverride(null);
     setOverrideUndoState(null);
     setUndoingOverride(false);
@@ -562,14 +570,21 @@ export default function VehicleBookingModal({
     setReallocationPlan(null);
     setReallocationChoices({});
     setReallocationSubmission(null);
+    setReallocationDialogOpen(false);
+    setRelocationMonth("");
+    setReallocationNotice("");
     setFormData((prev) => ({ ...prev, [field]: value }));
   };
 
   const handleSubmissionError = (error, submittedFields = null) => {
-    if (error?.type === "needs_reallocation" && isSuperAdmin) {
-      setReallocationPlan(error.plan);
-      setReallocationChoices({});
+    const reallocationState = createSpecialEventReallocationState(error);
+    if (reallocationState && isSuperAdmin) {
+      setReallocationPlan(reallocationState.plan);
+      setReallocationChoices(reallocationState.choices);
       setReallocationSubmission(submittedFields);
+      setRelocationMonth(reallocationState.relocationMonth);
+      setReallocationNotice(reallocationState.notice);
+      setReallocationDialogOpen(true);
       setSubmitError(null);
       setSubmitAlternatives([]);
       setSubmitRecommendations([]);
@@ -579,6 +594,8 @@ export default function VehicleBookingModal({
     setReallocationPlan(null);
     setReallocationChoices({});
     setReallocationSubmission(null);
+    setReallocationDialogOpen(false);
+    setReallocationNotice("");
     if (error?.type === "conflict") {
       setSubmitError(error.message);
       setSubmitAlternatives(error.alternatives || []);
@@ -591,6 +608,56 @@ export default function VehicleBookingModal({
     setSubmitAlternatives(error?.alternatives || []);
     setSuggestedSlots(error?.suggestions || []);
     setSubmitRecommendations(error?.recommendations || []);
+  };
+
+  const refreshReallocationCandidates = async (month) => {
+    setRelocationMonth(month);
+    setReallocationNotice("");
+    setRefreshingReallocation(true);
+    try {
+      const { data } = await api.previewSpecialEventReallocation({
+        ...reallocationSubmission,
+        special_event_override_reason: specialEventOverrideReason.trim(),
+        special_event_relocation_month: month,
+      });
+      if (data?.needs_reallocation) {
+        setReallocationPlan(data);
+        setReallocationChoices(
+          createDefaultSpecialEventReallocationChoices(data),
+        );
+        setReallocationNotice("");
+      } else {
+        setReallocationPlan((current) => ({
+          ...current,
+          relocation_month: month,
+          affected_special_events: [],
+          can_proceed: false,
+          message: data?.message || "The booking time is now available.",
+        }));
+        setReallocationChoices({});
+        setReallocationNotice(
+          data?.message || "The booking time is now available.",
+        );
+      }
+    } catch (error) {
+      const data = error?.response?.data || {};
+      if (data.needs_reallocation) {
+        setReallocationPlan(data);
+        setReallocationChoices(
+          createDefaultSpecialEventReallocationChoices(data),
+        );
+        setReallocationNotice("");
+      } else {
+        setRelocationMonth(reallocationPlan?.relocation_month || "");
+        setReallocationNotice(
+          data.errors?.special_event_relocation_month?.[0] ||
+            data.message ||
+            "Could not refresh relocation candidates.",
+        );
+      }
+    } finally {
+      setRefreshingReallocation(false);
+    }
   };
 
   const selectPriorityCategory = (category) => {
@@ -846,11 +913,6 @@ export default function VehicleBookingModal({
     );
   };
 
-  const canConfirmReallocation = canConfirmSpecialEventReallocation(
-    reallocationPlan,
-    reallocationChoices,
-    availableVehicles,
-  );
   const canSubmit =
     formData.start_date &&
     formData.start_date >= minimumBookingDate &&
@@ -862,8 +924,7 @@ export default function VehicleBookingModal({
     formData.cell_number.length === 11 &&
     formData.email &&
     formData.address.trim() &&
-    (!isSuperAdmin || specialEventOverrideReason.trim()) &&
-    (!reallocationPlan || canConfirmReallocation);
+    (!isSuperAdmin || specialEventOverrideReason.trim());
 
   const handleAddVehicle = (id) => {
     const vehicle = availableVehiclesForSelection.find(
@@ -885,8 +946,12 @@ export default function VehicleBookingModal({
     );
   };
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
+  const handleSubmit = (e, confirmReallocation = false) => {
+    e?.preventDefault();
+    if (reallocationPlan && !confirmReallocation) {
+      setReallocationDialogOpen(true);
+      return;
+    }
     if (!canSubmit) return;
     setSubmitting(true);
     setSubmitError(null);
@@ -911,13 +976,22 @@ export default function VehicleBookingModal({
         ? { special_event_override_reason: specialEventOverrideReason.trim() }
         : {}),
     };
-    const submittedFields =
-      reallocationPlan && reallocationSubmission
+    const submittedFields = {
+      ...(reallocationPlan && reallocationSubmission
         ? reallocationSubmission
-        : fields;
+        : fields),
+      ...(reallocationPlan
+        ? { special_event_override_reason: specialEventOverrideReason.trim() }
+        : {}),
+    };
     const payload = createBookingFormData(submittedFields);
     if (reallocationPlan) {
-      appendSpecialEventRelocations(payload, reallocationPlan, reallocationChoices);
+      appendSpecialEventRelocations(
+        payload,
+        reallocationPlan,
+        reallocationChoices,
+        relocationMonth,
+      );
     }
 
     Promise.resolve(onSubmit(payload))
@@ -1369,21 +1443,6 @@ export default function VehicleBookingModal({
             </div>
           </div>
           {/* Close grid, open fixed footer */}
-          {isSuperAdmin && reallocationPlan && !appliedOverride && (
-            <div className="mt-4">
-              <SpecialEventReallocationPicker
-                plan={reallocationPlan}
-                selections={reallocationChoices}
-                resources={availableVehicles}
-                onSelect={(bookingId, candidate) =>
-                  setReallocationChoices((current) => ({
-                    ...current,
-                    [bookingId]: candidate,
-                  }))
-                }
-              />
-            </div>
-          )}
           {isSuperAdmin && appliedOverride && (
             <div className="mt-4">
               <SpecialEventOverrideResult
@@ -1396,7 +1455,11 @@ export default function VehicleBookingModal({
           )}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-3 px-6 py-4 border-t border-gray-200 flex-shrink-0 bg-white z-10">
-            {approvedVehicleConflicts.length > 0 && (
+            {shouldShowBookingConflict(
+              approvedVehicleConflicts.length > 0,
+              isSuperAdmin,
+              reallocationPlan,
+            ) && (
               <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
                 <div className="rounded-lg border border-status-rejected/30 bg-status-rejected/5 px-3 py-2.5">
                   <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-status-rejected">
@@ -1544,7 +1607,12 @@ export default function VehicleBookingModal({
               Cancel
             </button>
             <button
-              type="submit"
+              type={reallocationPlan ? "button" : "submit"}
+              onClick={
+                reallocationPlan
+                  ? () => setReallocationDialogOpen(true)
+                  : undefined
+              }
               disabled={!canSubmit || submitting || Boolean(decisionStatus)}
               className="rounded-md bg-brand px-4 py-1.5 text-[12px] font-medium text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50 flex items-center justify-center gap-2"
             >
@@ -1555,13 +1623,40 @@ export default function VehicleBookingModal({
                 </>
               ) : (
                 reallocationPlan
-                  ? "Confirm relocation & booking"
+                  ? "Review relocation"
                   : "Confirm Booking"
               )}
             </button>
           </div>
         </form>
       </div>
+      {isSuperAdmin && reallocationPlan && !appliedOverride && reallocationDialogOpen && (
+        <SpecialEventReallocationPicker
+          plan={reallocationPlan}
+          selections={reallocationChoices}
+          resources={availableVehicles}
+          relocationMonth={relocationMonth}
+          onMonthChange={refreshReallocationCandidates}
+          onSelect={(bookingId, candidate) =>
+            setReallocationChoices((current) => ({
+              ...current,
+              [bookingId]: candidate,
+            }))
+          }
+          onConfirm={() => handleSubmit(null, true)}
+          onBack={() => {
+            setReallocationDialogOpen(false);
+            if (!reallocationPlan.affected_special_events?.length && reallocationNotice) {
+              setReallocationPlan(null);
+              setReallocationNotice("");
+            }
+          }}
+          reason={specialEventOverrideReason}
+          onReasonChange={setSpecialEventOverrideReason}
+          notice={reallocationNotice}
+          submitting={submitting || refreshingReallocation}
+        />
+      )}
     </div>
   );
 }

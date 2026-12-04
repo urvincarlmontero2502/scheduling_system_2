@@ -542,6 +542,9 @@ class PriorityEventApplier
                     $booking,
                     $newBookingSlot,
                     $initialBookingIds,
+                    $choice['relocation_month']
+                        ?? $input['special_event_relocation_month']
+                        ?? null,
                 );
                 $placement = collect($candidates)->first(
                     fn (array $candidate): bool => $this->normalizeResolution($candidate) === $normalizedChoice,
@@ -549,7 +552,7 @@ class PriorityEventApplier
 
                 if ($placement === null) {
                     return $this->bookingOverrideNotApplied(
-                        'A selected placement is no longer available. Review the refreshed special-event suggestions before confirming.',
+                        'That place is no longer available. Please choose again.',
                     );
                 }
 

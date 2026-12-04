@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Services\BookingDecisionService;
 use App\Services\BookingPriorityService;
 use App\Services\BookingStatementOfAccount;
+use App\Services\PriorityEventPlanner;
 use App\Services\SpecialEventReservationSeeder;
 use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
@@ -1715,13 +1716,8 @@ class BookingConflictDetectionTest extends TestCase
         $this->assertDatabaseCount('booking_request', 1);
     }
 
-    public function test_super_admin_receives_ranked_reallocation_candidates_for_special_event_conflicts(): void
+    public function test_super_admin_gets_the_same_date_and_time_next_month_by_default(): void
     {
-        $alternateResource = Resource::create([
-            'name' => 'Alternate Conference Room',
-            'type' => 'facility',
-            'status' => 'available',
-        ]);
         $this->resource->update([
             'buffer_minutes' => 1440,
             'operating_hours' => ['monday' => ['open' => '08:00', 'close' => '18:00']],
@@ -1754,23 +1750,149 @@ class BookingConflictDetectionTest extends TestCase
 
         $candidates = $response->json('affected_special_events.0.candidates');
         $this->assertNotEmpty($candidates);
+        $this->assertSame([$this->resource->resource_id], $candidates[0]['resource_ids']);
+        $this->assertSame('2026-12-02', $candidates[0]['start_date']);
+        $this->assertSame('2026-12-02', $candidates[0]['end_date']);
+        $this->assertFalse($candidates[0]['date_adjusted']);
+        $this->assertTrue($candidates[0]['is_default']);
         $this->assertSame(
-            ['days_moved', 'resource_changed', 'minutes_moved'],
-            array_values(array_intersect(
-                ['days_moved', 'resource_changed', 'minutes_moved'],
-                array_keys($candidates[0]),
-            )),
+            'Barangay Conference Room',
+            $candidates[0]['resource_name'],
+            'Special-event candidates do not use the resource operating-hours restriction.',
+        );
+        $this->assertSame('07:00', $candidates[0]['start_time']);
+        $this->assertSame('17:00', $candidates[0]['end_time']);
+        $this->assertDatabaseCount('booking_request', 1);
+    }
+
+    public function test_reallocation_candidates_adjust_month_end_and_move_multiday_segments_together(): void
+    {
+        Sanctum::actingAs($this->createAdmin());
+        $event = $this->createBooking(
+            'confirmed',
+            '2027-01-31',
+            '2027-02-02',
+            '07:00',
+            '17:00',
+        );
+        $event->update(['is_special_event' => true, 'activity_title' => 'Winter Festival']);
+        $payload = $this->bookingPayload('2027-01-31', '2027-02-02', '08:00', '09:00');
+        $payload['special_event_override_reason'] = 'Urgent community event';
+
+        $response = $this->postJson('/api/bookings', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('affected_special_events.0.spans_multiple_days', true)
+            ->assertJsonPath('affected_special_events.0.candidates.0.start_date', '2027-02-28')
+            ->assertJsonPath('affected_special_events.0.candidates.0.end_date', '2027-03-02')
+            ->assertJsonPath('affected_special_events.0.candidates.0.date_adjusted', true)
+            ->assertJsonPath('affected_special_events.0.candidates.0.is_default', true)
+            ->assertJsonPath('affected_special_events.0.candidates.0.start_time', '07:00')
+            ->assertJsonPath('affected_special_events.0.candidates.0.end_time', '17:00');
+
+        $this->assertDatabaseCount('booking_request', 1);
+    }
+
+    public function test_taken_next_month_slot_suggests_nearby_date_and_same_type_resource_at_original_times(): void
+    {
+        $alternateResource = Resource::create([
+            'name' => 'Alternate Conference Room',
+            'type' => 'facility',
+            'status' => 'available',
+            'buffer_minutes' => 0,
+        ]);
+        $this->resource->update(['buffer_minutes' => 0]);
+        $event = $this->createBooking('confirmed', '2026-11-02', '2026-11-02', '07:00', '17:00');
+        $event->update(['is_special_event' => true]);
+        BookingRequest::create([
+            'user_id' => $this->user->user_id,
+            'resource_id' => $this->resource->resource_id,
+            'full_name' => 'Another Requester',
+            'purpose' => 'Existing reservation',
+            'start_date' => '2026-12-02',
+            'end_date' => '2026-12-02',
+            'start_time' => '07:00',
+            'end_time' => '17:00',
+            'status' => 'confirmed',
+        ]);
+        Sanctum::actingAs($this->createAdmin());
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
+        $payload['special_event_override_reason'] = 'Urgent community event';
+
+        $response = $this->postJson('/api/bookings', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('needs_reallocation', true);
+        $candidates = $response->json('affected_special_events.0.candidates');
+
+        $this->assertNotEmpty($candidates);
+        $this->assertNotSame('2026-12-02', $candidates[0]['start_date']);
+        $this->assertContains(
+            '2026-12-02',
+            array_column($candidates, 'start_date'),
+            'The same-type resource should be offered on the default target date.',
         );
         $this->assertContains(
             $alternateResource->resource_id,
-            $candidates[0]['resource_ids'],
-            'A special event outside normal operating hours should remain a valid candidate.',
+            array_merge(...array_column($candidates, 'resource_ids')),
         );
-        $this->assertSame(0, $candidates[0]['days_moved']);
-        $this->assertTrue($candidates[0]['resource_changed']);
-        $this->assertSame('07:00:00', $candidates[0]['start_time']);
-        $this->assertSame('17:00:00', $candidates[0]['end_time']);
+        foreach ($candidates as $candidate) {
+            $this->assertSame('07:00', $candidate['start_time']);
+            $this->assertSame('17:00', $candidate['end_time']);
+            $this->assertLessThanOrEqual('2026-12-31', $candidate['start_date']);
+        }
+        $this->assertFalse($candidates[0]['is_default']);
+    }
+
+    public function test_relocation_month_preview_uses_selected_future_month_and_rejects_past_or_event_month(): void
+    {
+        $event = $this->createBooking('confirmed', '2026-11-02', '2026-11-02', '07:00', '17:00');
+        $event->update(['is_special_event' => true]);
+        Sanctum::actingAs($this->createAdmin());
+        $payload = [
+            ...$this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00'),
+            'special_event_override_reason' => 'Urgent community event',
+            'special_event_relocation_month' => '2027-01',
+        ];
+
+        $this->postJson('/api/bookings/special-event-reallocation-preview', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('relocation_month', '2027-01')
+            ->assertJsonPath('affected_special_events.0.candidates.0.start_date', '2027-01-02')
+            ->assertJsonPath('affected_special_events.0.candidates.0.start_time', '07:00');
+
+        foreach (['2026-10', '2026-11'] as $month) {
+            $this->postJson('/api/bookings/special-event-reallocation-preview', [
+                ...$payload,
+                'special_event_relocation_month' => $month,
+            ])->assertUnprocessable()
+                ->assertJsonValidationErrors(['special_event_relocation_month']);
+        }
         $this->assertDatabaseCount('booking_request', 1);
+    }
+
+    public function test_special_event_candidates_never_include_a_time_window_crossing_midnight(): void
+    {
+        $event = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '23:00',
+            '01:00',
+        );
+        $event->update(['is_special_event' => true]);
+        $candidates = app(PriorityEventPlanner::class)
+            ->specialEventCandidates(
+                $event,
+                [
+                    'resource_ids' => [$this->resource->resource_id],
+                    'start_date' => '2026-11-02',
+                    'end_date' => '2026-11-02',
+                    'start_time' => '08:00:00',
+                    'end_time' => '09:00:00',
+                ],
+                [$event->booking_id],
+            );
+
+        $this->assertSame([], $candidates);
     }
 
     public function test_super_admin_must_provide_a_reason_before_receiving_reallocation_suggestions(): void
@@ -1799,7 +1921,12 @@ class BookingConflictDetectionTest extends TestCase
 
     public function test_super_admin_reallocation_response_blocks_proceeding_when_no_candidate_exists(): void
     {
-        $this->resource->update(['buffer_minutes' => 20000]);
+        ResourceBlockedPeriod::create([
+            'resource_id' => $this->resource->resource_id,
+            'start_date' => '2026-12-01',
+            'end_date' => '2026-12-31',
+            'reason' => 'Unavailable for the target month',
+        ]);
         $specialEvent = $this->createBooking(
             'confirmed',
             '2026-11-02',
@@ -1842,6 +1969,12 @@ class BookingConflictDetectionTest extends TestCase
             'full_name' => 'Annual Festival',
             'is_special_event' => true,
             'special_event_template_id' => 1,
+        ]);
+        ResourceBlockedPeriod::create([
+            'resource_id' => $this->resource->resource_id,
+            'start_date' => '2026-12-01',
+            'end_date' => '2026-12-31',
+            'reason' => 'Unavailable for the target month',
         ]);
         DB::table('special_event_templates')->insert([
             'id' => 1,
@@ -1886,8 +2019,8 @@ class BookingConflictDetectionTest extends TestCase
         $this->assertDatabaseHas('booking_request', [
             'booking_id' => $specialEvent->booking_id,
             'resource_id' => $alternateResource->resource_id,
-            'start_time' => '07:00:00',
-            'end_time' => '17:00:00',
+            'start_time' => '07:00',
+            'end_time' => '17:00',
             'status' => 'confirmed',
         ]);
         $this->assertDatabaseHas('booking_request', [
@@ -1909,7 +2042,7 @@ class BookingConflictDetectionTest extends TestCase
             'original_resource_id' => $this->resource->resource_id,
             'original_date' => '2026-11-02',
             'new_resource_id' => $alternateResource->resource_id,
-            'new_date' => '2026-11-02',
+            'new_date' => '2026-12-02',
         ]);
         $this->assertDatabaseHas('notifications', [
             'booking_id' => $specialEvent->booking_id,
@@ -1950,6 +2083,11 @@ class BookingConflictDetectionTest extends TestCase
             'type' => 'facility',
             'status' => 'available',
         ]);
+        $freshResource = Resource::create([
+            'name' => 'Fresh Alternate Room',
+            'type' => 'facility',
+            'status' => 'available',
+        ]);
         $this->resource->update(['buffer_minutes' => 1440]);
         $specialEvent = $this->createBooking(
             'confirmed',
@@ -1959,6 +2097,12 @@ class BookingConflictDetectionTest extends TestCase
             '17:00',
         );
         $specialEvent->update(['is_special_event' => true]);
+        ResourceBlockedPeriod::create([
+            'resource_id' => $this->resource->resource_id,
+            'start_date' => '2026-12-01',
+            'end_date' => '2026-12-31',
+            'reason' => 'Unavailable for the target month',
+        ]);
         Sanctum::actingAs($this->createAdmin());
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
         $payload['special_event_override_reason'] = 'Urgent public safety briefing';
@@ -1984,8 +2128,13 @@ class BookingConflictDetectionTest extends TestCase
         $refreshed = $this->postJson('/api/bookings', $payload)
             ->assertStatus(409)
             ->assertJsonPath('reason', 'needs_reallocation')
+            ->assertJsonPath('message', 'That place is no longer available. Please choose again.')
             ->assertJsonPath('affected_special_events.0.booking_id', $specialEvent->booking_id);
         $freshChoices = $refreshed->json('affected_special_events.0.candidates');
+        $this->assertContains(
+            $freshResource->resource_id,
+            array_merge(...array_column($freshChoices, 'resource_ids')),
+        );
 
         $this->assertNotContains(
             $choice,
@@ -2204,6 +2353,12 @@ class BookingConflictDetectionTest extends TestCase
             'special_event_template_id' => 1,
             'activity_title' => 'Annual Festival',
         ]);
+        ResourceBlockedPeriod::create([
+            'resource_id' => $this->resource->resource_id,
+            'start_date' => '2026-12-01',
+            'end_date' => '2026-12-31',
+            'reason' => 'Unavailable for the target month',
+        ]);
         DB::table('special_event_templates')->insert([
             'id' => 1,
             'name' => 'Annual Festival',
@@ -2225,8 +2380,8 @@ class BookingConflictDetectionTest extends TestCase
             ->assertStatus(409)
             ->assertJsonPath('reason', 'needs_reallocation')
             ->assertJsonPath('affected_special_events.0.affected_dates.0', '2026-11-03')
-            ->assertJsonPath('affected_special_events.0.candidates.0.start_date', '2026-11-03')
-            ->assertJsonPath('affected_special_events.0.candidates.0.end_date', '2026-11-03');
+            ->assertJsonPath('affected_special_events.0.candidates.0.start_date', '2026-12-03')
+            ->assertJsonPath('affected_special_events.0.candidates.0.end_date', '2026-12-03');
         $payload['special_event_relocations'] = [
             $this->firstSpecialEventRelocationChoice($preview->json()),
         ];
@@ -2258,7 +2413,7 @@ class BookingConflictDetectionTest extends TestCase
             'original_resource_id' => $this->resource->resource_id,
             'original_date' => '2026-11-03',
             'new_resource_id' => $alternateResource->resource_id,
-            'new_date' => '2026-11-03',
+            'new_date' => '2026-12-03',
         ]);
         $this->assertDatabaseCount('special_event_moves', 1);
         app(SpecialEventReservationSeeder::class)->run();
@@ -3274,6 +3429,7 @@ class BookingConflictDetectionTest extends TestCase
             'end_date' => $candidate['end_date'],
             'start_time' => $candidate['start_time'],
             'end_time' => $candidate['end_time'],
+            'relocation_month' => $candidate['relocation_month'],
         ];
     }
 
@@ -3284,6 +3440,12 @@ class BookingConflictDetectionTest extends TestCase
     {
         Mail::fake();
         $this->resource->update(['buffer_minutes' => 1440]);
+        ResourceBlockedPeriod::create([
+            'resource_id' => $this->resource->resource_id,
+            'start_date' => '2026-12-01',
+            'end_date' => '2026-12-31',
+            'reason' => 'Unavailable for the target month',
+        ]);
         Sanctum::actingAs($this->createAdmin());
 
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
