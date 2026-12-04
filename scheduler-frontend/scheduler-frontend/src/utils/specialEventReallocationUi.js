@@ -15,7 +15,16 @@ export function createBookingFormData(fields) {
   return formData;
 }
 
-export function appendSpecialEventRelocations(formData, plan, selections = {}) {
+export function appendSpecialEventRelocations(
+  formData,
+  plan,
+  selections = {},
+  relocationMonth = plan?.relocation_month,
+) {
+  if (relocationMonth) {
+    formData.append("special_event_relocation_month", relocationMonth);
+  }
+
   (plan?.affected_special_events || []).forEach((event, index) => {
     const candidate = selections[String(event.booking_id)];
     formData.append(
@@ -33,6 +42,7 @@ export function appendSpecialEventRelocations(formData, plan, selections = {}) {
       "end_date",
       "start_time",
       "end_time",
+      "relocation_month",
     ]) {
       if (candidate?.[field] !== null && candidate?.[field] !== undefined) {
         formData.append(
@@ -75,6 +85,37 @@ export function canConfirmSpecialEventReallocation(
   );
 }
 
+export function createDefaultSpecialEventReallocationChoices(plan) {
+  return (plan?.affected_special_events || []).reduce((choices, event) => {
+    const candidates = event.candidates || [];
+    const candidate = candidates.find((option) => option.is_default) || candidates[0];
+    if (candidate) choices[String(event.booking_id)] = candidate;
+    return choices;
+  }, {});
+}
+
+export function createSpecialEventReallocationState(error) {
+  const plan = error?.plan;
+  if (error?.type !== "needs_reallocation" || !plan) return null;
+
+  return {
+    plan,
+    choices: createDefaultSpecialEventReallocationChoices(plan),
+    relocationMonth:
+      plan.relocation_month ||
+      plan.affected_special_events?.[0]?.relocation_month ||
+      "",
+    notice:
+      error.message === "That place is no longer available. Please choose again."
+        ? error.message
+        : "",
+  };
+}
+
+export function shouldShowBookingConflict(conflict, isSuperAdmin, reallocationPlan) {
+  return Boolean(conflict && !(isSuperAdmin && reallocationPlan));
+}
+
 export function findSpecialEventRelocationConflict(
   candidate,
   bookingId,
@@ -95,39 +136,61 @@ export function findSpecialEventRelocationConflict(
 }
 
 export function formatSpecialEventCandidate(candidate, event) {
-  const movedDays = Number(candidate?.days_moved || 0);
-  const originalDate = event?.original?.start_date || "";
-  const candidateDate = candidate?.start_date || "";
-  const direction =
-    candidateDate < originalDate
-      ? "earlier"
-      : candidateDate > originalDate
-        ? "later"
-        : "";
-  const dateLabel =
-    movedDays === 0
-      ? "Same day"
-      : `${movedDays} day${movedDays === 1 ? "" : "s"} ${direction}`;
-  const resourceNames = (candidate?.resources || [])
-    .map((resource) => resource.name)
-    .filter(Boolean);
-  const resourceLabel = candidate?.resource_changed
-    ? `different resource${resourceNames.length === 1 ? "" : "s"}${
-        resourceNames.length ? ` (${resourceNames.join(", ")})` : ""
-      }`
-    : "same resource";
-  const movedMinutes = Number(candidate?.minutes_moved || 0);
-  const minutesLabel = `${movedMinutes} minute${movedMinutes === 1 ? "" : "s"} moved`;
-  const dateTimeLabel = [
-    candidateDate,
-    candidate?.start_time && candidate?.end_time
-      ? `${candidate.start_time}–${candidate.end_time}`
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const startDate = formatSpecialEventDate(
+    candidate?.start_date || candidate?.date,
+  );
+  const endDate = formatSpecialEventDate(candidate?.end_date);
+  const date =
+    endDate && endDate !== startDate
+      ? `${startDate} to ${endDate}`
+      : startDate;
+  const startTime = formatSpecialEventTime(candidate?.start_time);
+  const endTime = formatSpecialEventTime(candidate?.end_time);
+  const resourceName =
+    candidate?.resource_name ||
+    (candidate?.resources || [])
+      .map((resource) => resource.name)
+      .filter(Boolean)
+      .join(", ") ||
+    "Available resource";
+  const affectedDate =
+    event?.affected_dates?.[0] || event?.original?.start_date || "";
+  const [year, month] = String(affectedDate).slice(0, 10).split("-").map(Number);
+  const nextMonth = year && month
+    ? new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 7)
+    : "";
+  const dateNote = candidate?.is_default
+    ? candidate?.date_adjusted
+      ? " (date adjusted)"
+      : candidate?.relocation_month === nextMonth
+        ? " (same date and time next month)"
+        : " (default date and time in selected month)"
+    : candidate?.date_adjusted
+      ? " (date adjusted)"
+      : "";
 
-  return [dateLabel, resourceLabel, minutesLabel, dateTimeLabel]
-    .filter(Boolean)
-    .join(", ");
+  return `${date}, ${startTime} to ${endTime}, ${resourceName}${dateNote}`;
+}
+
+export function formatSpecialEventDate(date) {
+  if (!date) return "";
+  const [year, month, day] = String(date).slice(0, 10).split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+export function formatSpecialEventTime(time) {
+  if (!time) return "";
+  const match = String(time).match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return String(time);
+  const date = new Date(Date.UTC(2000, 0, 1, Number(match[1]), Number(match[2])));
+  return date.toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "UTC",
+  });
 }

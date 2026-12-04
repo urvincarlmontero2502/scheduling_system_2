@@ -9,7 +9,10 @@ use Illuminate\Support\Collection;
 
 class PriorityEventPlanner
 {
-    public function __construct(private readonly BookingAvailabilityService $availability) {}
+    public function __construct(
+        private readonly BookingAvailabilityService $availability,
+        private readonly SpecialEventMoveService $specialEventMoveService,
+    ) {}
 
     /**
      * Check whether two proposed relocations overlap on any shared resource.
@@ -203,46 +206,17 @@ class PriorityEventPlanner
         BookingRequest $booking,
         array $newBookingSlot,
         array $movingBookingIds,
+        ?string $relocationMonth = null,
     ): array {
         $affectedSegment = $this->affectedSpecialEventSegment($booking, $newBookingSlot);
-        $newBookingResourceIds = array_values(array_unique(array_map('intval', $newBookingSlot['resource_ids'])));
-        sort($newBookingResourceIds);
-        $newBookingResources = Resource::query()
-            ->whereIn('resource_id', $newBookingResourceIds)
-            ->orderBy('resource_id')
-            ->get()
-            ->keyBy('resource_id');
 
-        $candidates = $this->candidatesFor(
+        return $this->specialEventMoveService->bookingOverrideCandidates(
             $booking,
-            $newBookingResourceIds,
-            $newBookingResources,
-            $newBookingSlot,
-            array_values(array_unique(array_map('intval', $movingBookingIds))),
-            [],
-            5,
-            true,
             $affectedSegment,
+            $newBookingSlot,
+            $movingBookingIds,
+            $relocationMonth,
         );
-
-        return array_map(function (array $candidate): array {
-            $candidateResources = Resource::query()
-                ->whereIn('resource_id', $candidate['resource_ids'])
-                ->orderBy('resource_id')
-                ->get()
-                ->map(fn (Resource $resource): array => [
-                    'resource_id' => (int) $resource->resource_id,
-                    'name' => $resource->name,
-                    'type' => $resource->type,
-                    'resource_type' => $resource->resource_type,
-                ])
-                ->all();
-
-            return [
-                ...$candidate,
-                'resources' => $candidateResources,
-            ];
-        }, $candidates);
     }
 
     /**

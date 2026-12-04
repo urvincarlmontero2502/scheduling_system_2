@@ -576,6 +576,7 @@ class BookingController extends Controller
                     'string',
                     'max:200',
                 ],
+                'special_event_relocation_month' => ['nullable', 'date_format:Y-m'],
                 'special_event_relocations' => ['sometimes', 'array', 'min:1'],
                 'special_event_relocations.*.booking_id' => ['required', 'integer', 'min:1', 'distinct'],
                 'special_event_relocations.*.resource_ids' => ['required', 'array', 'min:1'],
@@ -593,6 +594,7 @@ class BookingController extends Controller
                 ],
                 'special_event_relocations.*.start_time' => ['nullable', 'date_format:H:i,H:i:s'],
                 'special_event_relocations.*.end_time' => ['nullable', 'date_format:H:i,H:i:s'],
+                'special_event_relocations.*.relocation_month' => ['nullable', 'date_format:Y-m'],
 
                 'destination' => [
                     'nullable',
@@ -739,6 +741,13 @@ class BookingController extends Controller
                         $newBookingSlot,
                         $validated['special_event_override_reason'] ?? null,
                         $overrideResult['message'] ?? null,
+                        $validated['special_event_relocation_month'] ?? null,
+                        collect($validated['special_event_relocations'] ?? [])
+                            ->filter(fn (array $choice): bool => isset($choice['relocation_month']))
+                            ->mapWithKeys(fn (array $choice): array => [
+                                (int) $choice['booking_id'] => $choice['relocation_month'],
+                            ])
+                            ->all(),
                     );
                     if ($reallocationResponse !== null) {
                         return $reallocationResponse;
@@ -1006,6 +1015,14 @@ class BookingController extends Controller
                         'end_time' => $validated['end_time'] ?? null,
                     ],
                     $validated['special_event_override_reason'] ?? null,
+                    null,
+                    $validated['special_event_relocation_month'] ?? null,
+                    collect($validated['special_event_relocations'] ?? [])
+                        ->filter(fn (array $choice): bool => isset($choice['relocation_month']))
+                        ->mapWithKeys(fn (array $choice): array => [
+                            (int) $choice['booking_id'] => $choice['relocation_month'],
+                        ])
+                        ->all(),
                 );
                 if ($reallocationResponse !== null) {
                     return $reallocationResponse;
@@ -1108,6 +1125,84 @@ class BookingController extends Controller
 
             return response()->json(['message' => 'Failed to create booking. Please try again.'], 500);
         }
+    }
+
+    public function previewSpecialEventReallocation(Request $request)
+    {
+        $user = $request->user();
+        if (! $user || ! $user->isAdmin()) {
+            return response()->json(['message' => 'Forbidden.'], 403);
+        }
+
+        $validated = $request->validate([
+            'resource_id' => ['required_without:resource_ids', 'integer', 'exists:resources,resource_id'],
+            'resource_ids' => ['nullable', 'array', 'min:1'],
+            'resource_ids.*' => ['required', 'integer', 'distinct', 'exists:resources,resource_id'],
+            'start_date' => ['required', 'date_format:Y-m-d'],
+            'end_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:start_date'],
+            'start_time' => ['nullable', 'date_format:H:i,H:i:s', 'required_with:end_time'],
+            'end_time' => ['nullable', 'date_format:H:i,H:i:s', 'required_with:start_time'],
+            'special_event_override_reason' => ['required', 'string', 'max:200'],
+            'special_event_relocation_month' => ['required', 'date_format:Y-m'],
+        ]);
+
+        if (
+            isset($validated['start_time'], $validated['end_time'])
+            && Carbon::parse('2000-01-01 '.$validated['start_time'])
+                ->greaterThanOrEqualTo(Carbon::parse('2000-01-01 '.$validated['end_time']))
+        ) {
+            throw ValidationException::withMessages([
+                'end_time' => ['The end time must be later than the start time.'],
+            ]);
+        }
+
+        $resourceIds = array_values(array_unique(array_map(
+            'intval',
+            $validated['resource_ids'] ?? [$validated['resource_id']],
+        )));
+        sort($resourceIds);
+        $newBookingSlot = [
+            'resource_ids' => $resourceIds,
+            'start_date' => $validated['start_date'],
+            'end_date' => $validated['end_date'],
+            'start_time' => isset($validated['start_time'])
+                ? Carbon::parse('2000-01-01 '.$validated['start_time'])->format('H:i:s')
+                : null,
+            'end_time' => isset($validated['end_time'])
+                ? Carbon::parse('2000-01-01 '.$validated['end_time'])->format('H:i:s')
+                : null,
+        ];
+        $conflicts = $this->allConflictsForResources(
+            $resourceIds,
+            $newBookingSlot['start_date'],
+            $newBookingSlot['end_date'],
+            $newBookingSlot['start_time'],
+            $newBookingSlot['end_time'],
+        );
+        $reallocationResponse = $this->specialEventReallocationResponse(
+            $user,
+            $conflicts,
+            $newBookingSlot,
+            $validated['special_event_override_reason'],
+            null,
+            $validated['special_event_relocation_month'],
+        );
+
+        if ($reallocationResponse !== null) {
+            return $reallocationResponse;
+        }
+
+        if ($conflicts !== []) {
+            return response()->json([
+                'message' => 'The booking conflict is no longer limited to movable special events.',
+                'needs_reallocation' => false,
+            ], 409);
+        }
+
+        return response()->json([
+            'message' => 'The requested booking time is now available. Confirm the booking again to submit it.',
+            'needs_reallocation' => false,
+        ]);
     }
 
     public function bookingStatus(Request $request, BookingRequest $booking)
@@ -1605,6 +1700,8 @@ class BookingController extends Controller
         array $newBookingSlot,
         ?string $overrideReason,
         ?string $overrideMessage = null,
+        ?string $relocationMonth = null,
+        array $relocationMonthsByBookingId = [],
     ) {
         if (! $user->isAdmin() || $conflicts === []) {
             return null;
@@ -1639,6 +1736,8 @@ class BookingController extends Controller
                 $planner,
                 $requestedStart,
                 $requestedEnd,
+                $relocationMonth,
+                $relocationMonthsByBookingId,
             ): array {
                 $resourceIds = $this->resourceIdsForBooking($booking);
                 $resources = Resource::withTrashed()
@@ -1659,10 +1758,13 @@ class BookingController extends Controller
                     $affectedDates[] = $booking->start_date->toDateString();
                 }
 
+                $eventRelocationMonth = $relocationMonthsByBookingId[(int) $booking->booking_id]
+                    ?? $relocationMonth;
                 $candidates = $planner->specialEventCandidates(
                     $booking,
                     $newBookingSlot,
                     $movingBookingIds,
+                    $eventRelocationMonth,
                 );
 
                 return [
@@ -1679,6 +1781,8 @@ class BookingController extends Controller
                         'start_time' => $booking->start_time,
                         'end_time' => $booking->end_time,
                     ],
+                    'relocation_month' => $eventRelocationMonth
+                        ?? Carbon::parse($affectedDates[0])->startOfMonth()->addMonth()->format('Y-m'),
                     'affected_dates' => $affectedDates,
                     'spans_multiple_days' => ! $booking->start_date->isSameDay($booking->end_date),
                     'candidates' => $candidates,
@@ -1694,6 +1798,8 @@ class BookingController extends Controller
             'conflict' => true,
             'reason' => 'needs_reallocation',
             'needs_reallocation' => true,
+            'relocation_month' => $relocationMonth
+                ?? ($affectedSpecialEvents[0]['relocation_month'] ?? null),
             'can_proceed' => collect($affectedSpecialEvents)->every(
                 fn (array $event): bool => $event['can_relocate']
             ),

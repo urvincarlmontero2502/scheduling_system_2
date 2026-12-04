@@ -230,6 +230,8 @@ export const fetchBookings = (params) => {
   });
 };
 export const fetchCalendarBookings = () => client.get("/bookings/calendar");
+export const previewSpecialEventReallocation = (payload) =>
+  client.post("/bookings/special-event-reallocation-preview", payload);
 export const fetchResourceReport = (params) =>
   client.get("/reports", { params });
 export const fetchRemovedBookings = () => client.get("/bookings/removed");

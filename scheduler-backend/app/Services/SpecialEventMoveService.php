@@ -24,6 +24,141 @@ class SpecialEventMoveService
     ) {}
 
     /**
+     * Suggest same-time destinations for a special-event segment displaced by a booking.
+     *
+     * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $eventSlot
+     * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $newBookingSlot
+     * @param  array<int>  $movingBookingIds
+     * @return array<int, array<string, mixed>>
+     */
+    public function bookingOverrideCandidates(
+        BookingRequest $booking,
+        array $eventSlot,
+        array $newBookingSlot,
+        array $movingBookingIds,
+        ?string $relocationMonth = null,
+    ): array {
+        $sourceMonth = Carbon::parse($eventSlot['start_date'], self::TIMEZONE)->format('Y-m');
+        $targetMonth = $relocationMonth
+            ?? Carbon::createFromFormat('!Y-m', $sourceMonth, self::TIMEZONE)->addMonth()->format('Y-m');
+        $targetStart = $this->bookingOverrideTargetStart($targetMonth, $sourceMonth, $relocationMonth !== null);
+        $targetEnd = $targetStart->copy()->endOfMonth();
+        $eventStart = Carbon::parse($eventSlot['start_date'], self::TIMEZONE);
+        $spanDays = (int) $eventStart->diffInDays(Carbon::parse($eventSlot['end_date'], self::TIMEZONE));
+        $targetDay = min((int) $eventStart->format('j'), $targetEnd->day);
+        $defaultStart = $targetStart->copy()->day($targetDay);
+        $dateAdjusted = $targetDay !== (int) $eventStart->format('j');
+        $originalResourceIds = array_values(array_unique(array_map('intval', $eventSlot['resource_ids'])));
+        sort($originalResourceIds);
+
+        if ($originalResourceIds === []) {
+            return [];
+        }
+
+        $originalResources = Resource::withTrashed()
+            ->whereIn('resource_id', $originalResourceIds)
+            ->orderBy('resource_id')
+            ->get()
+            ->keyBy('resource_id');
+        if ($originalResources->count() !== count($originalResourceIds)) {
+            return [];
+        }
+
+        $availableResources = Resource::query()
+            ->where('status', 'available')
+            ->orderBy('resource_id')
+            ->get(['resource_id', 'name', 'type', 'resource_type', 'status', 'buffer_minutes']);
+        $resourceSets = [$originalResourceIds];
+        foreach ($originalResourceIds as $index => $resourceId) {
+            $originalResource = $originalResources->get($resourceId);
+            foreach ($availableResources as $availableResource) {
+                if (
+                    $availableResource->type !== $originalResource->type
+                    || $availableResource->resource_type !== $originalResource->resource_type
+                    || (int) $availableResource->resource_id === $resourceId
+                ) {
+                    continue;
+                }
+
+                $resourceSet = $originalResourceIds;
+                $resourceSet[$index] = (int) $availableResource->resource_id;
+                sort($resourceSet);
+                if (! in_array($resourceSet, $resourceSets, true)) {
+                    $resourceSets[] = $resourceSet;
+                }
+            }
+        }
+
+        $candidateResourceIds = array_values(array_unique(array_merge(...$resourceSets)));
+        $resourcesById = Resource::withTrashed()
+            ->whereIn('resource_id', $candidateResourceIds)
+            ->orderBy('resource_id')
+            ->get()
+            ->keyBy('resource_id');
+        $newBookingResourceIds = array_values(array_unique(array_map('intval', $newBookingSlot['resource_ids'])));
+        $newBookingResources = Resource::withTrashed()
+            ->whereIn('resource_id', $newBookingResourceIds)
+            ->get()
+            ->keyBy('resource_id');
+        $movingIds = array_values(array_unique(array_map('intval', $movingBookingIds)));
+        $candidateData = fn (array $resourceIds, Carbon $start, bool $adjusted, bool $isDefault): array => $this->bookingOverrideCandidateData(
+            $resourceIds,
+            $resourcesById,
+            $start->toDateString(),
+            $start->copy()->addDays($spanDays)->toDateString(),
+            $eventSlot['start_time'],
+            $eventSlot['end_time'],
+            $adjusted,
+            $isDefault,
+            $targetMonth,
+        );
+        $defaultCandidate = $candidateData($originalResourceIds, $defaultStart, $dateAdjusted, true);
+
+        if ($this->bookingOverrideCandidateIsFree(
+            $defaultCandidate,
+            $newBookingSlot,
+            $movingIds,
+            $resourcesById,
+            $newBookingResources,
+        )) {
+            return [$defaultCandidate];
+        }
+
+        $candidates = [];
+        foreach ($this->nearestDates($defaultStart->toDateString(), $targetStart, $targetEnd) as $date) {
+            $candidateStart = Carbon::parse($date, self::TIMEZONE);
+            $candidate = $candidateData($originalResourceIds, $candidateStart, false, false);
+            if ($this->bookingOverrideCandidateIsFree(
+                $candidate,
+                $newBookingSlot,
+                $movingIds,
+                $resourcesById,
+                $newBookingResources,
+            )) {
+                $candidates[] = $candidate;
+                if (count($candidates) >= 5) {
+                    break;
+                }
+            }
+        }
+
+        foreach (array_slice($resourceSets, 1) as $resourceIds) {
+            $candidate = $candidateData($resourceIds, $defaultStart, $dateAdjusted, false);
+            if ($this->bookingOverrideCandidateIsFree(
+                $candidate,
+                $newBookingSlot,
+                $movingIds,
+                $resourcesById,
+                $newBookingResources,
+            )) {
+                $candidates[] = $candidate;
+            }
+        }
+
+        return $candidates;
+    }
+
+    /**
      * List upcoming special-event occurrences grouped by month and template.
      *
      * @return array{months: array<int, array<string, mixed>>}
@@ -986,6 +1121,187 @@ class SpecialEventMoveService
      * @param  array<string, array<int, BookingRequest>>  $conflictCache
      * @return array<int, array<string, mixed>>
      */
+    private function bookingOverrideTargetStart(
+        string $targetMonth,
+        string $sourceMonth,
+        bool $wasRequested,
+    ): Carbon {
+        if (! preg_match('/^\d{4}-\d{2}$/', $targetMonth)) {
+            throw ValidationException::withMessages([
+                'special_event_relocation_month' => ['Choose a valid relocation month.'],
+            ]);
+        }
+
+        [$year, $month] = array_map('intval', explode('-', $targetMonth));
+        if (! checkdate($month, 1, $year)) {
+            throw ValidationException::withMessages([
+                'special_event_relocation_month' => ['Choose a valid relocation month.'],
+            ]);
+        }
+
+        $targetStart = Carbon::createFromFormat('!Y-m', $targetMonth, self::TIMEZONE);
+        if (! $wasRequested) {
+            return $targetStart;
+        }
+
+        if ($targetMonth === $sourceMonth) {
+            throw ValidationException::withMessages([
+                'special_event_relocation_month' => ['The relocation month must differ from the special event month.'],
+            ]);
+        }
+
+        if ($targetStart->lte(Carbon::now(self::TIMEZONE)->startOfMonth())) {
+            throw ValidationException::withMessages([
+                'special_event_relocation_month' => ['The relocation month must be in the future.'],
+            ]);
+        }
+
+        return $targetStart;
+    }
+
+    /**
+     * @param  array<int>  $resourceIds
+     * @param  Collection<int, \App\Models\Resource>  $resourcesById
+     * @return array<string, mixed>
+     */
+    private function bookingOverrideCandidateData(
+        array $resourceIds,
+        Collection $resourcesById,
+        string $startDate,
+        string $endDate,
+        ?string $startTime,
+        ?string $endTime,
+        bool $dateAdjusted,
+        bool $isDefault,
+        string $relocationMonth,
+    ): array {
+        $resources = collect($resourceIds)
+            ->map(fn (int $resourceId): ?Resource => $resourcesById->get($resourceId))
+            ->filter()
+            ->map(fn (Resource $resource): array => [
+                'resource_id' => (int) $resource->resource_id,
+                'name' => $resource->name,
+                'type' => $resource->type,
+                'resource_type' => $resource->resource_type,
+            ])
+            ->values()
+            ->all();
+
+        return [
+            'resource_ids' => $resourceIds,
+            'resources' => $resources,
+            'resource_name' => implode(', ', array_column($resources, 'name')),
+            'date' => $startDate,
+            'start_date' => $startDate,
+            'end_date' => $endDate,
+            'start_time' => $startTime,
+            'end_time' => $endTime,
+            'date_adjusted' => $dateAdjusted,
+            'is_default' => $isDefault,
+            'relocation_month' => $relocationMonth,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $candidate
+     * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $newBookingSlot
+     * @param  array<int>  $movingBookingIds
+     * @param  Collection<int, \App\Models\Resource>  $resourcesById
+     * @param  Collection<int, \App\Models\Resource>  $newBookingResources
+     */
+    private function bookingOverrideCandidateIsFree(
+        array $candidate,
+        array $newBookingSlot,
+        array $movingBookingIds,
+        Collection $resourcesById,
+        Collection $newBookingResources,
+    ): bool {
+        if ($candidate['start_date'] < Carbon::now(self::TIMEZONE)->toDateString()) {
+            return false;
+        }
+
+        if (
+            $candidate['start_time'] !== null
+            && $candidate['end_time'] !== null
+            && Carbon::parse('2000-01-01 '.$candidate['start_time'])
+                ->greaterThanOrEqualTo(Carbon::parse('2000-01-01 '.$candidate['end_time']))
+        ) {
+            return false;
+        }
+
+        [$candidateStart, $candidateEnd] = $this->bookingOverrideRange($candidate);
+        [$newBookingStart, $newBookingEnd] = $this->bookingOverrideRange($newBookingSlot);
+
+        foreach ($candidate['resource_ids'] as $resourceId) {
+            $resource = $resourcesById->get((int) $resourceId);
+            if (! $resource || $resource->trashed() || $resource->status !== 'available') {
+                return false;
+            }
+
+            if ($this->availability->blockedPeriodRestriction(
+                $resource,
+                $candidate['start_date'],
+                $candidate['end_date'],
+            ) !== null) {
+                return false;
+            }
+
+            $conflicts = $this->availability->findConfirmedConflicts(
+                (int) $resourceId,
+                $candidate['start_date'],
+                $candidate['end_date'],
+                $candidate['start_time'],
+                $candidate['end_time'],
+                bufferMinutes: (int) ($resource->buffer_minutes ?? 30),
+            )->reject(fn (BookingRequest $conflict): bool => in_array(
+                (int) $conflict->booking_id,
+                $movingBookingIds,
+                true,
+            ));
+
+            if ($conflicts->isNotEmpty()) {
+                return false;
+            }
+
+            if (! in_array((int) $resourceId, array_map('intval', $newBookingSlot['resource_ids']), true)) {
+                continue;
+            }
+
+            $newBookingResource = $newBookingResources->get((int) $resourceId);
+            $bufferMinutes = max(
+                (int) ($resource->buffer_minutes ?? 30),
+                (int) ($newBookingResource?->buffer_minutes ?? 30),
+            );
+            if (
+                $candidateStart->copy()->subMinutes($bufferMinutes)->lt($newBookingEnd)
+                && $candidateEnd->copy()->addMinutes($bufferMinutes)->gt($newBookingStart)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  array{start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $slot
+     * @return array{0: Carbon, 1: Carbon}
+     */
+    private function bookingOverrideRange(array $slot): array
+    {
+        if ($slot['start_time'] === null || $slot['end_time'] === null) {
+            return [
+                Carbon::parse($slot['start_date'], self::TIMEZONE)->startOfDay(),
+                Carbon::parse($slot['end_date'], self::TIMEZONE)->endOfDay(),
+            ];
+        }
+
+        return [
+            Carbon::parse($slot['start_date'].' '.$slot['start_time'], self::TIMEZONE),
+            Carbon::parse($slot['end_date'].' '.$slot['end_time'], self::TIMEZONE),
+        ];
+    }
+
     private function suggestionsFor(
         ?Resource $originalResource,
         int $originalResourceId,
@@ -1226,7 +1542,8 @@ class SpecialEventMoveService
         $center = Carbon::parse($date, self::TIMEZONE);
         $candidates = [];
 
-        for ($distance = 1; $distance <= 14; $distance++) {
+        $maxDistance = (int) $targetStart->diffInDays($targetEnd);
+        for ($distance = 1; $distance <= $maxDistance; $distance++) {
             foreach ([-$distance, $distance] as $offset) {
                 $candidate = $center->copy()->addDays($offset);
                 if ($candidate->gte($targetStart) && $candidate->lte($targetEnd)) {

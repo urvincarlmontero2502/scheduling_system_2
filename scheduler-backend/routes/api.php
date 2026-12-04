@@ -297,6 +297,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/bookings/{id}/restore', [BookingController::class, 'restore']);
     Route::delete('/bookings/{id}/force', [BookingController::class, 'forceDelete'])
         ->middleware('admin');
+    Route::post('/bookings/special-event-reallocation-preview', [BookingController::class, 'previewSpecialEventReallocation'])
+        ->middleware('admin');
     Route::post('/bookings', [BookingController::class, 'store']);
 
     // Availability suggestions endpoint
