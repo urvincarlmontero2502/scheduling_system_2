@@ -18,6 +18,7 @@ use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -34,13 +35,17 @@ class BookingConflictDetectionTest extends TestCase
     {
         parent::setUp();
 
+        if (getenv('REQUIRE_POSTGRES_TESTS') === '1') {
+            $this->assertSame('pgsql', DB::connection()->getDriverName());
+        }
+
         Carbon::setTestNow(Carbon::parse('2026-11-01 12:00:00', 'Asia/Manila'));
 
         Schema::dropIfExists('booking_vehicles');
         Schema::dropIfExists('booking_priority_audits');
         Schema::dropIfExists('special_event_moves');
-        Schema::dropIfExists('special_event_templates');
         Schema::dropIfExists('priority_event_batches');
+        Schema::dropIfExists('special_event_templates');
         Schema::dropIfExists('booking_request');
         Schema::dropIfExists('priority_categories');
         Schema::dropIfExists('resource_blocked_periods');
@@ -1948,6 +1953,53 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonCount(0, 'affected_special_events.0.candidates');
 
         $this->assertDatabaseCount('booking_request', 1);
+    }
+
+    public function test_super_admin_reallocation_returns_request_id_and_structured_log_on_apply_failure(): void
+    {
+        $specialEvent = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '07:00',
+            '17:00',
+        );
+        $specialEvent->update(['is_special_event' => true]);
+        $admin = $this->createAdmin();
+        Sanctum::actingAs($admin);
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
+        $payload['special_event_override_reason'] = 'Urgent public safety briefing';
+
+        $preview = $this->postJson('/api/bookings', $payload)
+            ->assertStatus(409)
+            ->assertJsonPath('reason', 'needs_reallocation');
+        $payload['special_event_relocations'] = [
+            $this->firstSpecialEventRelocationChoice($preview->json()),
+        ];
+
+        Schema::dropIfExists('priority_event_batches');
+        Log::spy();
+
+        $response = $this->postJson('/api/bookings', $payload)
+            ->assertStatus(500)
+            ->assertJsonStructure(['request_id']);
+        $requestId = $response->json('request_id');
+        $this->assertSame($requestId, $response->headers->get('X-Request-ID'));
+
+        Log::shouldHaveReceived('error')
+            ->once()
+            ->withArgs(function (string $message, array $context) use ($requestId, $specialEvent): bool {
+                return $message === 'Special-event booking override failed.'
+                    && $context['request_id'] === $requestId
+                    && $context['exception_class'] !== ''
+                    && $context['exception_message'] !== ''
+                    && is_string($context['sqlstate'])
+                    && strlen($context['sqlstate']) === 5
+                    && $context['booking_id'] === (int) $specialEvent->booking_id
+                    && in_array((int) $specialEvent->booking_id, $context['booking_ids'], true)
+                    && is_string($context['batch_id'])
+                    && $context['step'] === 'insert_priority_event_batch';
+            });
     }
 
     public function test_super_admin_reallocation_moves_annual_event_and_confirms_booking_atomically(): void

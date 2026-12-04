@@ -16,6 +16,8 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use PDOException;
+use Throwable;
 
 class PriorityEventApplier
 {
@@ -373,8 +375,56 @@ class PriorityEventApplier
      * @param  array<string, mixed>  $input
      * @return array<string, mixed>
      */
-    public function applyBookingOverride(User $actor, array $input, array $resourceIds): array
+    public function applyBookingOverride(User $actor, array $input, array $resourceIds, string $requestId): array
     {
+        $diagnostics = [
+            'step' => 'validate_override_reason',
+            'booking_id' => null,
+            'booking_ids' => [],
+            'batch_id' => null,
+        ];
+
+        try {
+            return $this->applyBookingOverrideWithDiagnostics(
+                $actor,
+                $input,
+                $resourceIds,
+                $diagnostics,
+            );
+        } catch (ValidationException $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            $rootException = $this->rootException($exception);
+
+            Log::error('Special-event booking override failed.', [
+                'request_id' => $requestId,
+                'exception_class' => $exception::class,
+                'root_exception_class' => $rootException::class,
+                'exception_message' => $rootException->getMessage(),
+                'sqlstate' => $this->sqlState($exception),
+                'booking_id' => $diagnostics['booking_id'],
+                'booking_ids' => $diagnostics['booking_ids'],
+                'batch_id' => $diagnostics['batch_id'],
+                'step' => $diagnostics['step'],
+            ]);
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @param  array<int>  $resourceIds
+     * @param  array{step: string, booking_id: int|null, booking_ids: array<int, int>, batch_id: string|null}  $diagnostics
+     * @return array<string, mixed>
+     */
+    private function applyBookingOverrideWithDiagnostics(
+        User $actor,
+        array $input,
+        array $resourceIds,
+        array &$diagnostics,
+    ): array {
+        $diagnostics['step'] = 'validate_override_reason';
         $reason = trim((string) ($input['special_event_override_reason'] ?? ''));
         if ($reason === '') {
             throw ValidationException::withMessages([
@@ -391,8 +441,11 @@ class PriorityEventApplier
             'end_time' => $input['end_time'] ?? null,
         ];
         $requestedChoices = $input['special_event_relocations'] ?? [];
+        $diagnostics['step'] = 'load_conflicting_bookings';
         $initialBookings = $this->confirmedBookingConflicts($newBookingSlot);
         $initialBookingIds = $this->bookingIds($initialBookings);
+        $diagnostics['booking_ids'] = $initialBookingIds;
+        $diagnostics['booking_id'] = $initialBookingIds[0] ?? null;
         $choiceIds = collect($requestedChoices)
             ->pluck('booking_id')
             ->map(fn ($id): int => (int) $id)
@@ -426,6 +479,9 @@ class PriorityEventApplier
         }
         $resourceIdsToLock = array_values(array_unique(array_map('intval', $resourceIdsToLock)));
         sort($resourceIdsToLock);
+        $batchId = (string) Str::uuid();
+        $diagnostics['batch_id'] = $batchId;
+        $diagnostics['step'] = 'begin_relocation_transaction';
 
         $result = DB::transaction(function () use (
             $actor,
@@ -437,7 +493,10 @@ class PriorityEventApplier
             $initialBookingIds,
             $originalResourceIdsByBooking,
             $requestedChoices,
+            $batchId,
+            &$diagnostics,
         ): array {
+            $diagnostics['step'] = 'lock_resources';
             $lockedResources = Resource::withTrashed()
                 ->whereIn('resource_id', $resourceIdsToLock)
                 ->orderBy('resource_id')
@@ -451,6 +510,7 @@ class PriorityEventApplier
                 );
             }
 
+            $diagnostics['step'] = 'lock_confirmed_bookings';
             $lockedBookings = BookingRequest::query()
                 ->whereIn('booking_id', $initialBookingIds)
                 ->with('vehicles')
@@ -460,6 +520,8 @@ class PriorityEventApplier
                 ->keyBy('booking_id');
             $freshConflicts = $this->confirmedBookingConflicts($newBookingSlot);
             $freshBookingIds = $this->bookingIds($freshConflicts);
+            $diagnostics['booking_ids'] = $freshBookingIds;
+            $diagnostics['booking_id'] = $freshBookingIds[0] ?? null;
 
             if (
                 $lockedBookings->count() !== count($initialBookingIds)
@@ -473,6 +535,7 @@ class PriorityEventApplier
 
             $specialEvents = $lockedBookings->sortKeys()->values();
             foreach ($specialEvents as $booking) {
+                $diagnostics['booking_id'] = (int) $booking->booking_id;
                 if (
                     $this->bookingResourceIds($booking)
                     !== ($originalResourceIdsByBooking[(int) $booking->booking_id] ?? [])
@@ -483,6 +546,7 @@ class PriorityEventApplier
                 }
             }
 
+            $diagnostics['step'] = 'validate_priority_category';
             $category = PriorityCategory::query()
                 ->whereKey($input['priority_category_id'])
                 ->lockForUpdate()
@@ -493,6 +557,7 @@ class PriorityEventApplier
                 ]);
             }
 
+            $diagnostics['step'] = 'validate_booking_resource_availability';
             $selectedResources = collect($resourceIds)->map(
                 fn (int $resourceId): ?Resource => $lockedResources->get($resourceId)
             );
@@ -526,6 +591,7 @@ class PriorityEventApplier
                 }
             }
 
+            $diagnostics['step'] = 'validate_relocation_candidates';
             $choicesByBookingId = collect($requestedChoices)
                 ->keyBy(fn (array $choice): int => (int) $choice['booking_id']);
             $placements = [];
@@ -566,7 +632,7 @@ class PriorityEventApplier
             }
 
             $primaryResource = $selectedResources->first();
-            $batchId = (string) Str::uuid();
+            $diagnostics['step'] = 'insert_priority_event_batch';
             DB::table('priority_event_batches')->insert([
                 'batch_id' => $batchId,
                 'created_by' => $actor->user_id,
@@ -586,15 +652,19 @@ class PriorityEventApplier
             $moveRecords = [];
             $emailNotifications = [];
             $smsNotifications = [];
+            $diagnostics['step'] = 'apply_special_event_relocations';
             foreach ($specialEvents as $booking) {
                 $bookingId = (int) $booking->booking_id;
+                $diagnostics['booking_id'] = $bookingId;
                 $before = $this->bookingSnapshot($booking);
                 $placement = $placements[$bookingId];
                 $affectedSegment = $this->planner->affectedSpecialEventSegment($booking, $newBookingSlot);
+                $diagnostics['step'] = 'preserve_unaffected_special_event_days';
                 $fragmentBookingIds = $this->preserveUnaffectedSpecialEventDates(
                     $booking,
                     $affectedSegment,
                 );
+                $diagnostics['step'] = 'update_special_event_placement';
                 $this->applyPlacement($booking, $placement);
                 $booking->refresh()->load(['resource', 'vehicles', 'user']);
                 $resourceNames = $booking->vehicles->pluck('name')->all();
@@ -608,6 +678,7 @@ class PriorityEventApplier
                     implode(', ', $resourceNames).' on '.$this->scheduleLabel($booking),
                     $reason,
                 );
+                $diagnostics['step'] = 'create_relocation_notifications';
                 $this->notifyRequester($booking, 'SPECIAL_EVENT_RELOCATED', 'Special event relocated', $message);
                 $this->notifyAdminsOfSpecialEventRelocation($booking, $message);
                 $emailNotifications[] = [
@@ -641,6 +712,7 @@ class PriorityEventApplier
                     ];
                 }
 
+                $diagnostics['step'] = 'insert_special_event_move';
                 $this->recordAnnualSpecialEventMove(
                     $booking,
                     $before,
@@ -651,6 +723,7 @@ class PriorityEventApplier
                 );
             }
 
+            $diagnostics['step'] = 'create_confirmed_booking';
             $newBooking = BookingRequest::create([
                 'user_id' => $actor->user_id,
                 'resource_id' => $primaryResource->resource_id,
@@ -675,16 +748,20 @@ class PriorityEventApplier
                 'priority_decision' => 'special_event_override_confirmed',
                 'priority_event_batch_id' => $batchId,
             ]);
+            $diagnostics['booking_id'] = (int) $newBooking->booking_id;
 
             if (strtolower($primaryResource->type) === 'vehicle') {
+                $diagnostics['step'] = 'attach_vehicle_resources';
                 $vehicleRates = $selectedResources->mapWithKeys(fn (Resource $vehicle): array => [
                     $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
                 ])->all();
                 $newBooking->vehicles()->sync($vehicleRates);
             }
 
+            $diagnostics['step'] = 'assign_booking_reference';
             $referenceId = 'JBG-'.date('Y').'-'.str_pad((string) $newBooking->booking_id, 4, '0', STR_PAD_LEFT);
             $newBooking->update(['reference_id' => $referenceId]);
+            $diagnostics['step'] = 'record_booking_priority_decision';
             $this->bookingPriorityService->recordDecision(
                 $newBooking,
                 'special_event_override_confirmed',
@@ -695,6 +772,7 @@ class PriorityEventApplier
                     'batch_id' => $batchId,
                 ],
             );
+            $diagnostics['step'] = 'load_booking_response';
             $newBooking->load(['resource', 'user', 'vehicles']);
             $moveRecords[] = [
                 'type' => 'booking_override_booking',
@@ -703,12 +781,14 @@ class PriorityEventApplier
                 'after' => $this->bookingSnapshot($newBooking),
             ];
 
+            $diagnostics['step'] = 'update_priority_event_batch';
             DB::table('priority_event_batches')
                 ->where('batch_id', $batchId)
                 ->update([
                     'moves' => json_encode($moveRecords, JSON_THROW_ON_ERROR),
                     'updated_at' => now(),
                 ]);
+            $diagnostics['step'] = 'write_activity_log';
             $this->activityLogger->record(
                 $actor,
                 'booking.special_event_override.applied',
@@ -744,13 +824,41 @@ class PriorityEventApplier
             return $result;
         }
 
+        $diagnostics['booking_id'] = (int) $result['booking']->booking_id;
         $emailNotifications = $result['_email_notifications'] ?? [];
         $smsNotifications = $result['_sms_notifications'] ?? [];
         unset($result['_email_notifications'], $result['_sms_notifications']);
+        $diagnostics['step'] = 'send_email_notifications';
         $this->sendEmails($emailNotifications);
+        $diagnostics['step'] = 'send_sms_notifications';
         $this->sendSms($smsNotifications);
 
         return $result;
+    }
+
+    private function rootException(Throwable $exception): Throwable
+    {
+        while ($exception->getPrevious() !== null) {
+            $exception = $exception->getPrevious();
+        }
+
+        return $exception;
+    }
+
+    private function sqlState(Throwable $exception): ?string
+    {
+        for ($cause = $exception; $cause !== null; $cause = $cause->getPrevious()) {
+            if (! $cause instanceof PDOException) {
+                continue;
+            }
+
+            $sqlState = $cause->errorInfo[0] ?? null;
+            if (is_string($sqlState) && strlen($sqlState) === 5) {
+                return $sqlState;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -1341,7 +1449,7 @@ class PriorityEventApplier
                         $notification['message'],
                         $notification['unplaced'],
                     ));
-            } catch (\Throwable $exception) {
+            } catch (Throwable $exception) {
                 Log::error('Failed to send priority-event booking update email.', [
                     'booking_id' => $booking->booking_id,
                     'error' => $exception->getMessage(),
@@ -1374,7 +1482,7 @@ class PriorityEventApplier
 
             try {
                 $this->smsSender->sendBookingUpdate($booking, $notification['message']);
-            } catch (\Throwable $exception) {
+            } catch (Throwable $exception) {
                 Log::warning('Priority-event booking update SMS failed.', [
                     'booking_id' => $booking->booking_id,
                     'error' => $exception->getMessage(),
