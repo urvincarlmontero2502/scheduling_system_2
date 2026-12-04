@@ -257,9 +257,6 @@ export default function SystemSettings() {
             <Bell size={22} />
           </div>
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-brand-dark">
-              Reminder
-            </p>
             <h2 className="text-lg font-semibold text-slate-900">
               Booking reminders
             </h2>
@@ -363,10 +360,10 @@ export default function SystemSettings() {
           </div>
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-violet-700">
-              Booking priority
+              Priority settings
             </p>
             <h2 className="text-lg font-semibold text-slate-900">
-              Priority tiers
+              Purpose category priorities
             </h2>
             <p className="mt-1 text-sm leading-6 text-slate-600">
               Higher tiers win conflicts. Changes apply to future bookings only.
