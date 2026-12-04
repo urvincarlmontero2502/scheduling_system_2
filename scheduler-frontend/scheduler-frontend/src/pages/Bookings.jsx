@@ -1063,9 +1063,6 @@ function BookingRequests() {
                 ? ""
                 : b.destination || b.travel_destination || "";
               const attendees = isCrossBarangay ? null : b.attendees;
-              const priorityScore = Number(b.priority_score ?? 1);
-              const priorityCategoryName =
-                b.priority_category?.name || b.purpose_category || "";
               const hourlyEstimate =
                 !isCrossBarangay &&
                 String(b.resource_type || "").toLowerCase() === "vehicle"
@@ -1201,12 +1198,12 @@ function BookingRequests() {
                           {resourceName}
                         </h3>
                       </div>
-                      {!isCrossBarangay && (
+                      {user?.role === "admin" && !isCrossBarangay && (
                         <span
-                          title={priorityCategoryName || "Regular priority"}
+                          title={b.priority_category?.name || "Regular priority"}
                           className="shrink-0 rounded-full bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-700"
                         >
-                          {priorityCategoryName || "Regular"} · {priorityScore}
+                          {b.priority_category?.name || "Regular"} · {b.priority_score ?? 1}
                         </span>
                       )}
                     </div>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { sortPriorityCategories } from "../utils/priorityCategoryOrder";
 
 export default function PriorityCategoryPicker({
   categories,
@@ -13,12 +14,7 @@ export default function PriorityCategoryPicker({
   const selectedCategory = categories.find(
     (category) => String(category.id) === String(value),
   );
-  const groupedCategories = [1, 2, 3, 4]
-    .map((tier) => ({
-      tier,
-      categories: categories.filter((category) => Number(category.tier) === tier),
-    }))
-    .filter((group) => group.categories.length > 0);
+  const sortedCategories = sortPriorityCategories(categories);
 
   useEffect(() => {
     const handlePointerDown = (event) => {
@@ -59,35 +55,28 @@ export default function PriorityCategoryPicker({
       {isOpen && (
         <div
           role="listbox"
-          aria-label="Purpose categories grouped by tier"
+          aria-label="Purpose categories"
           className="absolute z-30 mt-1 max-h-72 w-full overflow-y-auto rounded-lg border border-line bg-white p-2 shadow-xl"
         >
-          {groupedCategories.map(({ tier, categories: tierCategories }) => (
-            <section key={tier} aria-label={`Tier ${tier}`}>
-              <h3 className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-steel">
-                Tier {tier}
-              </h3>
-              {tierCategories.map((category) => (
-                <button
-                  key={category.id}
-                  type="button"
-                  role="option"
-                  aria-selected={String(category.id) === String(value)}
-                  onClick={() => {
-                    onChange(category);
-                    setIsOpen(false);
-                  }}
-                  className="block w-full rounded-md px-2 py-2 text-left hover:bg-blue-50 focus:bg-blue-50 focus:outline-none"
-                >
-                  <span className="block text-[12px] font-medium text-ink">
-                    {category.name}
-                  </span>
-                  <span className="mt-0.5 block text-[10.5px] leading-relaxed text-steel">
-                    {category.description}
-                  </span>
-                </button>
-              ))}
-            </section>
+          {sortedCategories.map((category) => (
+            <button
+              key={category.id}
+              type="button"
+              role="option"
+              aria-selected={String(category.id) === String(value)}
+              onClick={() => {
+                onChange(category);
+                setIsOpen(false);
+              }}
+              className="block w-full rounded-md px-2 py-2 text-left hover:bg-blue-50 focus:bg-blue-50 focus:outline-none"
+            >
+              <span className="block text-[12px] font-medium text-ink">
+                {category.name}
+              </span>
+              <span className="mt-0.5 block text-[10.5px] leading-relaxed text-steel">
+                {category.description}
+              </span>
+            </button>
           ))}
           {loading && categories.length === 0 ? (
             <p className="px-2 py-3 text-[11px] text-steel" role="status">
