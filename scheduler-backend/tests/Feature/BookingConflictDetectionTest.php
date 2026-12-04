@@ -33,7 +33,6 @@ class BookingConflictDetectionTest extends TestCase
         Carbon::setTestNow(Carbon::parse('2026-11-01 12:00:00', 'Asia/Manila'));
 
         Schema::dropIfExists('booking_vehicles');
-        Schema::dropIfExists('user_priority_review_flags');
         Schema::dropIfExists('booking_priority_audits');
         Schema::dropIfExists('booking_request');
         Schema::dropIfExists('priority_categories');
@@ -63,8 +62,6 @@ class BookingConflictDetectionTest extends TestCase
             $table->unsignedTinyInteger('mandated_score')->default(0);
             $table->unsignedTinyInteger('time_sensitivity_score')->default(0);
             $table->unsignedTinyInteger('people_affected_score')->default(0);
-            $table->boolean('allows_document')->default(false);
-            $table->boolean('requires_document')->default(false);
             $table->enum('applies_to', ['facility', 'vehicle'])->default('facility');
             $table->boolean('is_active')->default(true);
             $table->unsignedSmallInteger('sort_order')->default(0);
@@ -82,8 +79,6 @@ class BookingConflictDetectionTest extends TestCase
                 'mandated_score' => 0,
                 'time_sensitivity_score' => 1,
                 'people_affected_score' => 0,
-                'allows_document' => false,
-                'requires_document' => false,
                 'is_active' => true,
                 'sort_order' => 1,
                 'created_at' => now(),
@@ -100,8 +95,6 @@ class BookingConflictDetectionTest extends TestCase
                 'mandated_score' => 5,
                 'time_sensitivity_score' => 5,
                 'people_affected_score' => 4,
-                'allows_document' => true,
-                'requires_document' => true,
                 'is_active' => true,
                 'sort_order' => 2,
                 'created_at' => now(),
@@ -118,8 +111,6 @@ class BookingConflictDetectionTest extends TestCase
                 'mandated_score' => 2,
                 'time_sensitivity_score' => 2,
                 'people_affected_score' => 4,
-                'allows_document' => true,
-                'requires_document' => true,
                 'is_active' => true,
                 'sort_order' => 3,
                 'created_at' => now(),
@@ -159,8 +150,6 @@ class BookingConflictDetectionTest extends TestCase
                 'mandated_score' => 0,
                 'time_sensitivity_score' => 1,
                 'people_affected_score' => 0,
-                'allows_document' => false,
-                'requires_document' => false,
                 'applies_to' => 'vehicle',
                 'is_active' => true,
                 'sort_order' => 24,
@@ -177,8 +166,6 @@ class BookingConflictDetectionTest extends TestCase
                 'mandated_score' => 5,
                 'time_sensitivity_score' => 5,
                 'people_affected_score' => 5,
-                'allows_document' => false,
-                'requires_document' => false,
                 'applies_to' => 'vehicle',
                 'is_active' => true,
                 'sort_order' => 20,
@@ -425,11 +412,6 @@ class BookingConflictDetectionTest extends TestCase
             $table->unsignedBigInteger('priority_category_id')->nullable();
             $table->string('activity_title')->nullable();
             $table->unsignedTinyInteger('priority_score')->default(1);
-            $table->string('priority_document_path')->nullable();
-            $table->string('priority_document_status', 24)->default('not_required');
-            $table->timestamp('priority_document_due_at')->nullable();
-            $table->timestamp('priority_document_verified_at')->nullable();
-            $table->unsignedBigInteger('priority_document_verified_by')->nullable();
             $table->string('priority_decision', 48)->default('regular_priority');
             $table->timestamp('deleted_at')->nullable();
         });
@@ -439,21 +421,9 @@ class BookingConflictDetectionTest extends TestCase
             $table->unsignedBigInteger('user_id');
             $table->unsignedBigInteger('priority_category_id');
             $table->unsignedBigInteger('actor_user_id')->nullable();
-            $table->string('document_status', 24);
             $table->string('decision', 48);
             $table->json('details')->nullable();
             $table->timestamp('created_at')->nullable();
-        });
-        Schema::create('user_priority_review_flags', function (Blueprint $table) {
-            $table->id();
-            $table->unsignedBigInteger('user_id');
-            $table->unsignedSmallInteger('failure_count');
-            $table->timestamp('window_started_at');
-            $table->timestamp('flagged_at')->nullable();
-            $table->unsignedBigInteger('cleared_by')->nullable();
-            $table->timestamp('cleared_at')->nullable();
-            $table->text('clear_reason')->nullable();
-            $table->timestamps();
         });
         Schema::create('booking_vehicles', function (Blueprint $table) {
             $table->unsignedBigInteger('booking_id');
@@ -528,8 +498,6 @@ class BookingConflictDetectionTest extends TestCase
             'slug',
             'name',
             'description',
-            'allows_document',
-            'requires_document',
             'applies_to',
         ];
 
@@ -609,6 +577,8 @@ class BookingConflictDetectionTest extends TestCase
 
         foreach ($categories as $category) {
             $this->assertArrayHasKey('applies_to', $category);
+            $this->assertArrayNotHasKey('allows_document', $category);
+            $this->assertArrayNotHasKey('requires_document', $category);
             $this->assertArrayHasKey('tier', $category);
             $this->assertArrayHasKey('safety_score', $category);
             $this->assertArrayHasKey('mandated_score', $category);
@@ -818,7 +788,6 @@ class BookingConflictDetectionTest extends TestCase
             '08:00',
             '11:00'
         );
-        $facilityBooking->priority_document_status = 'not_required';
         $vehicle = Resource::create([
             'name' => 'Audit Transport Van',
             'type' => 'vehicle',
@@ -834,7 +803,6 @@ class BookingConflictDetectionTest extends TestCase
             'start_time' => '08:00',
             'end_time' => '11:00',
             'status' => 'pending',
-            'priority_document_status' => 'not_required',
         ]);
         $priorityService = app(BookingPriorityService::class);
 
@@ -843,55 +811,6 @@ class BookingConflictDetectionTest extends TestCase
 
         $this->assertSame(1, $facilityAudit->priority_category_id);
         $this->assertSame(6, $vehicleAudit->priority_category_id);
-    }
-
-    public function test_emergency_expiry_includes_facility_and_vehicle_categories(): void
-    {
-        $dueAt = Carbon::now('Asia/Manila')->subHour();
-        $facilityBooking = $this->createBooking(
-            'confirmed',
-            '2026-11-02',
-            '2026-11-02',
-            '08:00',
-            '11:00'
-        );
-        $facilityBooking->update([
-            'priority_category_id' => 2,
-            'priority_document_status' => 'pending',
-            'priority_document_due_at' => $dueAt,
-        ]);
-
-        $vehicle = Resource::create([
-            'name' => 'Emergency Response Van',
-            'type' => 'vehicle',
-            'status' => 'available',
-        ]);
-        $vehicleBooking = BookingRequest::create([
-            'user_id' => $this->user->user_id,
-            'resource_id' => $vehicle->resource_id,
-            'full_name' => 'Existing Requester',
-            'purpose' => 'Emergency transport',
-            'priority_category_id' => 7,
-            'priority_document_status' => 'pending',
-            'priority_document_due_at' => $dueAt,
-            'start_date' => '2026-11-03',
-            'end_date' => '2026-11-03',
-            'start_time' => '08:00',
-            'end_time' => '11:00',
-            'status' => 'confirmed',
-        ]);
-
-        $this->artisan('bookings:expire-emergency-priority-documents')
-            ->assertSuccessful();
-
-        $this->assertDatabaseHas('booking_request', [
-            'booking_id' => $facilityBooking->booking_id,
-            'priority_document_status' => 'overdue',
-        ]);
-        $this->assertDatabaseHas('booking_request', [
-            'booking_id' => $vehicleBooking->booking_id,
-            'priority_document_status' => 'overdue',
-        ]);
     }
 
     public function test_booking_endpoints_serialize_vehicle_images(): void
@@ -1186,7 +1105,7 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonPath('0.priority_score', 1);
     }
 
-    public function test_high_tier_booking_uses_category_score_without_a_supporting_document(): void
+    public function test_high_tier_booking_uses_its_category_score_without_document_review(): void
     {
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['priority_category_id'] = 2;
@@ -1194,23 +1113,12 @@ class BookingConflictDetectionTest extends TestCase
         $this->postJson('/api/bookings', $payload)
             ->assertCreated()
             ->assertJsonPath('status', 'confirmed')
-            ->assertJsonPath('priority_document_status', 'not_required')
             ->assertJsonPath('priority_score', 19);
 
         $booking = DB::table('booking_request')->first();
         $this->assertDatabaseHas('booking_request', [
             'booking_id' => $booking->booking_id,
             'priority_score' => 19,
-            'priority_document_path' => null,
-            'priority_document_status' => 'not_required',
-            'priority_document_due_at' => null,
-        ]);
-        $this->assertDatabaseMissing('booking_priority_audits', [
-            'booking_id' => null,
-            'user_id' => $this->user->user_id,
-            'priority_category_id' => 2,
-            'document_status' => 'not_uploaded',
-            'decision' => 'missing_document',
         ]);
     }
 
@@ -1230,18 +1138,6 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonValidationErrors(['priority_document']);
 
         $this->assertDatabaseCount('booking_request', 0);
-    }
-
-    public function test_priority_document_is_not_needed_for_a_booking(): void
-    {
-        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
-        $payload['priority_category_id'] = 3;
-
-        $this->postJson('/api/bookings', $payload)
-            ->assertCreated()
-            ->assertJsonPath('status', 'confirmed')
-            ->assertJsonPath('priority_document_status', 'not_required')
-            ->assertJsonPath('priority_score', 12);
     }
 
     public function test_higher_tier_booking_displaces_a_lower_tier_booking_without_documents(): void

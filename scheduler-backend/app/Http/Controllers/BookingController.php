@@ -144,9 +144,6 @@ class BookingController extends Controller
                     'attendees' => $b->attendees,
                     'priority' => $b->priority ?? 'normal',
                     'priority_score' => (int) ($b->priority_score ?? 1),
-                    'priority_document_status' => $b->priority_document_status ?? 'not_required',
-                    'priority_document_due_at' => $b->priority_document_due_at,
-                    'priority_document_verified_at' => $b->priority_document_verified_at,
                     'priority_decision' => $b->priority_decision,
                     'priority_alternatives' => $b->priorityAudits
                         ->whereIn('decision', ['displaced_to_pending', 'verified_conflict_unresolved'])
@@ -719,7 +716,6 @@ class BookingController extends Controller
                     $selectedResources,
                     $resource
                 ): BookingRequest {
-                    $documentStatus = 'not_required';
                     $priorityScore = $priorityService->scoreFor($category);
 
                     $booking = BookingRequest::create([
@@ -747,9 +743,6 @@ class BookingController extends Controller
                         'priority_category_id' => $category->id,
                         'activity_title' => $validated['activity_title'] ?? null,
                         'priority_score' => $priorityScore,
-                        'priority_document_path' => null,
-                        'priority_document_status' => $documentStatus,
-                        'priority_document_due_at' => null,
                         'priority_decision' => $decision,
                     ]);
 

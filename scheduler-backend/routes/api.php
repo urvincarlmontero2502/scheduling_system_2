@@ -3,7 +3,6 @@
 use App\Http\Controllers\ActivityLogController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BookingController;
-use App\Http\Controllers\BookingPriorityReviewController;
 use App\Http\Controllers\BookingRemovalRequestController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\PriorityCategoryController;
@@ -218,15 +217,6 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/admin/priority-categories', [PriorityCategoryController::class, 'adminIndex'])
         ->middleware('admin');
     Route::put('/admin/priority-categories/{category}', [PriorityCategoryController::class, 'update'])
-        ->middleware('admin');
-
-    Route::get('/admin/priority-reviews', [BookingPriorityReviewController::class, 'index'])
-        ->middleware('admin');
-    Route::get('/admin/bookings/{booking}/priority-document', [BookingPriorityReviewController::class, 'document'])
-        ->middleware('admin');
-    Route::post('/admin/bookings/{booking}/priority-document/review', [BookingPriorityReviewController::class, 'reviewDocument'])
-        ->middleware('admin');
-    Route::post('/admin/priority-review-flags/{flag}/clear', [BookingPriorityReviewController::class, 'clearFlag'])
         ->middleware('admin');
 
     Route::get('/resources', [ResourceController::class, 'index']);

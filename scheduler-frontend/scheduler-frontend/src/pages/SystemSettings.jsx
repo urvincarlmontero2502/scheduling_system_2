@@ -4,7 +4,6 @@ import {
   Bell,
   CheckCircle,
   Clock3,
-  Download,
   Save,
   ShieldCheck,
 } from "lucide-react";
@@ -28,13 +27,10 @@ export default function SystemSettings() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [priorityCategories, setPriorityCategories] = useState([]);
-  const [priorityReviews, setPriorityReviews] = useState({ documents: [], flags: [] });
   const [priorityLoading, setPriorityLoading] = useState(false);
   const [priorityError, setPriorityError] = useState("");
   const [prioritySuccess, setPrioritySuccess] = useState("");
   const [savingCategoryId, setSavingCategoryId] = useState(null);
-  const [reviewingBookingId, setReviewingBookingId] = useState(null);
-  const [clearingFlagId, setClearingFlagId] = useState(null);
 
   useEffect(() => {
     if (user?.role !== "admin") {
@@ -75,24 +71,18 @@ export default function SystemSettings() {
     if (user?.role !== "admin") return undefined;
     let active = true;
     setPriorityLoading(true);
-    Promise.all([
-      api.fetchAdminPriorityCategories(),
-      api.fetchPriorityReviews(),
-    ])
-      .then(([categoriesResponse, reviewsResponse]) => {
+    api.fetchAdminPriorityCategories()
+      .then((categoriesResponse) => {
         if (!active) return;
         setPriorityCategories(
           Array.isArray(categoriesResponse.data) ? categoriesResponse.data : [],
-        );
-        setPriorityReviews(
-          reviewsResponse.data || { documents: [], flags: [] },
         );
       })
       .catch((requestError) => {
         if (active) {
           setPriorityError(
             requestError.response?.data?.message ||
-              "Could not load priority settings and review requests.",
+              "Could not load priority categories.",
           );
         }
       })
@@ -103,11 +93,6 @@ export default function SystemSettings() {
       active = false;
     };
   }, [user?.role]);
-
-  const refreshPriorityReviews = async () => {
-    const { data } = await api.fetchPriorityReviews();
-    setPriorityReviews(data || { documents: [], flags: [] });
-  };
 
   const updateCategoryScore = (categoryId, field, value) => {
     setPriorityCategories((current) =>
@@ -142,67 +127,6 @@ export default function SystemSettings() {
       );
     } finally {
       setSavingCategoryId(null);
-    }
-  };
-
-  const downloadPriorityDocument = async (bookingId) => {
-    setPriorityError("");
-    try {
-      const { data: file } = await api.fetchPriorityDocument(bookingId);
-      const url = window.URL.createObjectURL(file);
-      const link = document.createElement("a");
-      const extension = file.type === "application/pdf"
-        ? "pdf"
-        : file.type === "image/png"
-          ? "png"
-          : "jpg";
-      link.href = url;
-      link.download = `booking-${bookingId}-supporting-document.${extension}`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (requestError) {
-      setPriorityError(
-        requestError.response?.data?.message ||
-          "Could not download the supporting document.",
-      );
-    }
-  };
-
-  const reviewDocument = async (bookingId, decision) => {
-    setReviewingBookingId(bookingId);
-    setPriorityError("");
-    setPrioritySuccess("");
-    try {
-      const { data } = await api.reviewPriorityDocument(bookingId, decision);
-      await refreshPriorityReviews();
-      setPrioritySuccess(data.message);
-    } catch (requestError) {
-      setPriorityError(
-        requestError.response?.data?.message ||
-          "Could not update the document review.",
-      );
-    } finally {
-      setReviewingBookingId(null);
-    }
-  };
-
-  const clearReviewFlag = async (flagId) => {
-    setClearingFlagId(flagId);
-    setPriorityError("");
-    setPrioritySuccess("");
-    try {
-      await api.clearPriorityReviewFlag(flagId);
-      await refreshPriorityReviews();
-      setPrioritySuccess("Priority review flag cleared.");
-    } catch (requestError) {
-      setPriorityError(
-        requestError.response?.data?.message ||
-          "Could not clear the priority review flag.",
-      );
-    } finally {
-      setClearingFlagId(null);
     }
   };
 
@@ -473,104 +397,6 @@ export default function SystemSettings() {
         )}
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-        <div className="flex items-start gap-4">
-          <div className="rounded-xl bg-amber-50 p-3 text-amber-700">
-            <Clock3 size={22} />
-          </div>
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">
-              Verification queue
-            </p>
-            <h2 className="text-lg font-semibold text-slate-900">
-              Supporting documents and review flags
-            </h2>
-          </div>
-        </div>
-
-        {!priorityLoading && priorityReviews.documents.length === 0 && (
-          <p className="mt-5 rounded-lg bg-slate-50 p-4 text-sm text-slate-500">
-            No supporting documents are waiting for review.
-          </p>
-        )}
-        <div className="mt-4 space-y-3">
-          {priorityReviews.documents.map((item) => (
-            <article key={item.id} className="rounded-xl border border-slate-200 p-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-800">
-                    Booking #{item.id} · {item.category}
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-600">
-                    {item.user_name} · {item.resource} · {item.start_date} to {item.end_date}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Status: {item.document_status}
-                    {item.document_due_at ? ` · Verification deadline: ${item.document_due_at}` : ""}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => downloadPriorityDocument(item.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    <Download size={14} /> Document
-                  </button>
-                  {item.can_verify && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={reviewingBookingId === item.id}
-                        onClick={() => reviewDocument(item.id, "verified")}
-                        className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                      >
-                        Verify
-                      </button>
-                      <button
-                        type="button"
-                        disabled={reviewingBookingId === item.id}
-                        onClick={() => reviewDocument(item.id, "rejected")}
-                        className="rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-                      >
-                        Reject
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            </article>
-          ))}
-        </div>
-        {priorityReviews.flags.length > 0 && (
-          <div className="mt-6 border-t border-slate-100 pt-5">
-            <h3 className="text-sm font-semibold text-slate-800">
-              Users flagged for repeated unverified high-tier selections
-            </h3>
-            <div className="mt-3 space-y-2">
-              {priorityReviews.flags.map((flag) => (
-                <div
-                  key={flag.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-amber-50 p-3"
-                >
-                  <p className="text-xs text-slate-700">
-                    <span className="font-semibold">{flag.user_name}</span>
-                    {" · "}{flag.failure_count} missing/rejected documents in the review window
-                  </p>
-                  <button
-                    type="button"
-                    disabled={clearingFlagId === flag.id}
-                    onClick={() => clearReviewFlag(flag.id)}
-                    className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
-                  >
-                    {clearingFlagId === flag.id ? "Clearing…" : "Clear flag"}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
     </section>
   );
 }
