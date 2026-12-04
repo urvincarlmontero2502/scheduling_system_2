@@ -127,6 +127,7 @@ export default function FacilityBookingModal({
   const [appliedOverride, setAppliedOverride] = useState(null);
   const [overrideUndoState, setOverrideUndoState] = useState(null);
   const [undoingOverride, setUndoingOverride] = useState(false);
+  const [conflictDetailsHidden, setConflictDetailsHidden] = useState(false);
   const minimumBookingDate = getTodayDateInManila();
   const selectedPriorityCategory = priorityCategories.find(
     (category) =>
@@ -148,6 +149,7 @@ export default function FacilityBookingModal({
     setAppliedOverride(null);
     setOverrideUndoState(null);
     setUndoingOverride(false);
+    setConflictDetailsHidden(false);
     onClose();
   };
 
@@ -1332,10 +1334,21 @@ export default function FacilityBookingModal({
             {conflict && (
               <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
                 <div className="rounded-lg border border-status-rejected/30 bg-status-rejected/5 px-3 py-2.5">
-                  <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-status-rejected">
-                    <Clock size={13} />
-                    Resource Unavailable
-                  </p>
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-status-rejected">
+                      <Clock size={13} />
+                      Resource Unavailable
+                    </p>
+                    <button
+                      type="button"
+                      aria-expanded={!conflictDetailsHidden}
+                      onClick={() => setConflictDetailsHidden((hidden) => !hidden)}
+                      className="shrink-0 text-[10.5px] font-medium text-status-rejected underline underline-offset-2 hover:text-red-800"
+                    >
+                      {conflictDetailsHidden ? "Show details" : "Hide details"}
+                    </button>
+                  </div>
+                  <div hidden={conflictDetailsHidden}>
                   <p className="mt-0.5 text-[11px] text-steel">
                     A confirmed booking holds this resource from{" "}
                     <span className="font-medium text-ink">{conflict.start_date}</span> to{" "}
@@ -1445,6 +1458,7 @@ export default function FacilityBookingModal({
                       </p>
                     </div>
                   )}
+                    </div>
                 </div>
               </div>
             )}
