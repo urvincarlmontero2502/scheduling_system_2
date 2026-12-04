@@ -112,6 +112,15 @@ class BookingController extends Controller
                 if (! $priorityCategory || $priorityCategory->applies_to !== $resourceType) {
                     $priorityCategory = $fallbackCategories->get($resourceType);
                 }
+                $displacedAt = in_array($b->priority_decision, [
+                    'displaced_by_higher_tier_booking',
+                    'displaced_by_priority_booking',
+                ], true)
+                    ? $b->priorityAudits
+                        ->where('decision', 'displaced_to_pending')
+                        ->sortByDesc('created_at')
+                        ->first()?->created_at?->toIso8601String()
+                    : null;
 
                 $formatted = [
                     'id' => $b->booking_id,
@@ -159,6 +168,7 @@ class BookingController extends Controller
                     'attendees' => $b->attendees,
                     'priority' => $b->priority ?? 'normal',
                     'priority_decision' => $b->priority_decision,
+                    'displaced_at' => $displacedAt,
                     'priority_alternatives' => $b->priorityAudits
                         ->whereIn('decision', ['displaced_to_pending', 'verified_conflict_unresolved'])
                         ->sortByDesc('created_at')

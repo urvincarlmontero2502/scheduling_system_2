@@ -1598,6 +1598,12 @@ class BookingConflictDetectionTest extends TestCase
             'booking_id' => $existingBooking->booking_id,
             'decision' => 'displaced_to_pending',
         ]);
+        $bookingResponse = $this->getJson('/api/bookings')->assertOk()->json();
+        $displacedBookingResponse = collect($bookingResponse)->firstWhere(
+            'id',
+            $existingBooking->booking_id,
+        );
+        $this->assertNotEmpty($displacedBookingResponse['displaced_at']);
         $this->assertDatabaseHas('notifications', [
             'booking_id' => $existingBooking->booking_id,
             'type' => 'BOOKING_DISPLACED_BY_PRIORITY',
