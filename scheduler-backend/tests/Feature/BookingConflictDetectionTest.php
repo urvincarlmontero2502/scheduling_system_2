@@ -383,6 +383,11 @@ class BookingConflictDetectionTest extends TestCase
                 'time_sensitivity_score' => 4,
                 'people_affected_score' => 5,
             ]);
+        if (DB::connection()->getDriverName() === 'pgsql') {
+            DB::statement(
+                "SELECT setval(pg_get_serial_sequence('priority_categories', 'id'), (SELECT MAX(id) FROM priority_categories))"
+            );
+        }
         $vehicleFallbackMigration = require database_path(
             'migrations/2026_12_04_104500_add_vehicle_personal_other_priority_category.php'
         );
