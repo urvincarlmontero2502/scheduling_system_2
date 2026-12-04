@@ -28,8 +28,6 @@ class PriorityCategory extends Model
             'mandated_score' => 'integer',
             'time_sensitivity_score' => 'integer',
             'people_affected_score' => 'integer',
-            'allows_document' => 'boolean',
-            'requires_document' => 'boolean',
             'is_active' => 'boolean',
         ];
     }

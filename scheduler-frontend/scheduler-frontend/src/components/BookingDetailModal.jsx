@@ -527,9 +527,6 @@ export default function BookingDetailModal({
                         ? `Score ${priorityScore}${priorityCategory?.tier ? ` · Tier ${priorityCategory.tier}` : ""}`
                         : `Regular priority · Score ${priorityScore}`}
                     </p>
-                    <p className="mt-1 text-xs capitalize text-slate-500">
-                      Document: {(booking.priority_document_status || "not_required").replaceAll("_", " ")}
-                    </p>
                   </div>
                 </div>
               )}

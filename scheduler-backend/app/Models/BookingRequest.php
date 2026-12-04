@@ -38,11 +38,6 @@ class BookingRequest extends Model
         'priority_category_id',
         'activity_title',
         'priority_score',
-        'priority_document_path',
-        'priority_document_status',
-        'priority_document_due_at',
-        'priority_document_verified_at',
-        'priority_document_verified_by',
         'priority_decision',
         'reference_id',
     ];
@@ -59,8 +54,6 @@ class BookingRequest extends Model
             'price_per_day' => 'decimal:2',
             'price_per_hour' => 'decimal:2',
             'priority_score' => 'integer',
-            'priority_document_due_at' => 'datetime',
-            'priority_document_verified_at' => 'datetime',
         ];
     }
 

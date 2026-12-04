@@ -8,15 +8,10 @@ use App\Models\Notification;
 use App\Models\PriorityCategory;
 use App\Models\Resource;
 use App\Models\User;
-use App\Models\UserPriorityReviewFlag;
 use Carbon\Carbon;
 
 class BookingPriorityService
 {
-    private const UNVERIFIED_FLAG_THRESHOLD = 3;
-
-    private const UNVERIFIED_FLAG_DAYS = 90;
-
     private const FALLBACK_CATEGORY_SLUGS = [
         'facility' => 'personal-other',
         'vehicle' => 'personal-other-vehicle-use',
@@ -42,106 +37,8 @@ class BookingPriorityService
             'user_id' => $booking->user_id,
             'priority_category_id' => $category->id,
             'actor_user_id' => $actor?->user_id,
-            'document_status' => $booking->priority_document_status,
             'decision' => $decision,
             'details' => $details,
-            'created_at' => now(),
-        ]);
-    }
-
-    public function recordRejectedDocument(BookingRequest $booking, User $admin, ?string $remarks): void
-    {
-        $audit = $this->recordDecision($booking, 'document_rejected', $admin, [
-            'remarks' => $remarks,
-        ]);
-
-        $this->flagIfNeeded($booking->user, $booking->priorityCategory, $audit->created_at);
-    }
-
-    public function flagIfNeeded(
-        User $user,
-        PriorityCategory $category,
-        ?Carbon $failureAt = null,
-    ): ?UserPriorityReviewFlag {
-        if ($category->tier > 2) {
-            return null;
-        }
-
-        if (UserPriorityReviewFlag::query()
-            ->where('user_id', $user->user_id)
-            ->whereNull('cleared_at')
-            ->exists()) {
-            return null;
-        }
-
-        $lastClearedAt = UserPriorityReviewFlag::query()
-            ->where('user_id', $user->user_id)
-            ->whereNotNull('cleared_at')
-            ->max('cleared_at');
-        $windowStartedAt = Carbon::now()->subDays(self::UNVERIFIED_FLAG_DAYS);
-
-        if ($lastClearedAt && Carbon::parse($lastClearedAt)->greaterThan($windowStartedAt)) {
-            $windowStartedAt = Carbon::parse($lastClearedAt);
-        }
-
-        $failures = BookingPriorityAudit::query()
-            ->where('user_id', $user->user_id)
-            ->whereIn('document_status', ['not_uploaded', 'rejected'])
-            ->where('created_at', '>=', $windowStartedAt)
-            ->whereHas('category', fn ($query) => $query->where('tier', '<=', 2))
-            ->count();
-
-        if ($failures < self::UNVERIFIED_FLAG_THRESHOLD) {
-            return null;
-        }
-
-        $flag = UserPriorityReviewFlag::create([
-            'user_id' => $user->user_id,
-            'failure_count' => $failures,
-            'window_started_at' => $windowStartedAt,
-            'flagged_at' => $failureAt ?? now(),
-        ]);
-
-        foreach (User::query()->where('role', 'admin')->get() as $admin) {
-            Notification::create([
-                'booking_id' => null,
-                'user_id' => $admin->user_id,
-                'type' => 'PRIORITY_REVIEW_FLAG',
-                'title' => 'Priority category review required',
-                'message' => "{$user->full_name} has {$failures} high-tier booking selections with missing or rejected documents in the last 90 days.",
-                'is_read' => false,
-                'created_at' => now(),
-            ]);
-        }
-
-        return $flag;
-    }
-
-    public function clearFlag(UserPriorityReviewFlag $flag, User $admin, ?string $reason = null): void
-    {
-        $flag->update([
-            'cleared_by' => $admin->user_id,
-            'cleared_at' => now(),
-            'clear_reason' => $reason,
-        ]);
-
-        $category = BookingPriorityAudit::query()
-            ->where('user_id', $flag->user_id)
-            ->latest('id')
-            ->first()
-            ?->category ?? $this->fallbackCategoryForType('facility');
-
-        BookingPriorityAudit::create([
-            'booking_id' => null,
-            'user_id' => $flag->user_id,
-            'priority_category_id' => $category->id,
-            'actor_user_id' => $admin->user_id,
-            'document_status' => 'not_required',
-            'decision' => 'review_flag_cleared',
-            'details' => [
-                'flag_id' => $flag->id,
-                'reason' => $reason,
-            ],
             'created_at' => now(),
         ]);
     }

@@ -27,8 +27,6 @@ class PriorityCategoryController extends Controller
                     'slug',
                     'name',
                     'description',
-                    'allows_document',
-                    'requires_document',
                     'applies_to',
                 ])
                 ->makeHidden('weight')

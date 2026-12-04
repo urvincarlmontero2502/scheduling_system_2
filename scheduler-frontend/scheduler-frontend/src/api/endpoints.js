@@ -53,18 +53,6 @@ export const fetchAdminPriorityCategories = () =>
   client.get("/admin/priority-categories");
 export const updatePriorityCategory = (id, scores) =>
   client.put(`/admin/priority-categories/${id}`, scores);
-export const fetchPriorityReviews = () => client.get("/admin/priority-reviews");
-export const fetchPriorityDocument = (bookingId) =>
-  client.get(`/admin/bookings/${bookingId}/priority-document`, {
-    responseType: "blob",
-  });
-export const reviewPriorityDocument = (bookingId, decision, remarks = "") =>
-  client.post(`/admin/bookings/${bookingId}/priority-document/review`, {
-    decision,
-    remarks,
-  });
-export const clearPriorityReviewFlag = (flagId, reason = "") =>
-  client.post(`/admin/priority-review-flags/${flagId}/clear`, { reason });
 
 // --- Registration Requests (admin approval workflow) ------------------------
 export const fetchRegistrationRequests = () =>

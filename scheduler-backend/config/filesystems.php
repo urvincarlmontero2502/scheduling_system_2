@@ -69,22 +69,6 @@ return [
             'visibility' => 'public',
         ] : []),
 
-        'priority_documents' => array_merge([
-            'driver' => env('ASSETS_DRIVER', 'local'),
-            'key' => env('SUPABASE_S3_ACCESS_KEY_ID'),
-            'secret' => env('SUPABASE_S3_SECRET_ACCESS_KEY'),
-            'region' => env('SUPABASE_S3_REGION', 'us-east-1'),
-            'bucket' => env('SUPABASE_S3_BUCKET'),
-            'endpoint' => env('SUPABASE_S3_ENDPOINT'),
-            'use_path_style_endpoint' => filter_var(env('SUPABASE_S3_USE_PATH_STYLE_ENDPOINT', true), FILTER_VALIDATE_BOOLEAN),
-            'visibility' => 'private',
-            'throw' => true,
-            'report' => false,
-        ], env('ASSETS_DRIVER', 'local') === 'local' ? [
-            'root' => storage_path('app/private/priority-documents'),
-            'serve' => false,
-        ] : []),
-
         's3' => [
             'driver' => 's3',
             'key' => env('AWS_ACCESS_KEY_ID'),

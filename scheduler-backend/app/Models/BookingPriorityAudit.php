@@ -13,7 +13,6 @@ class BookingPriorityAudit extends Model
         'user_id',
         'priority_category_id',
         'actor_user_id',
-        'document_status',
         'decision',
         'details',
         'created_at',
