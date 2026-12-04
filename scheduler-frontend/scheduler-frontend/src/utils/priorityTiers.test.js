@@ -53,11 +53,19 @@ test("identifies each resource's fallback category", () => {
   assert.equal(isPriorityCategoryFallback(categories[1]), false);
   assert.equal(
     isPriorityCategoryFallback({
-      slug: "personal-other-vehicle-use",
+      slug: "personal-other-vehicle",
       applies_to: "vehicle",
       tier: 4,
     }),
     true,
+  );
+  assert.equal(
+    isPriorityCategoryFallback({
+      slug: "personal-other-vehicle-use",
+      applies_to: "vehicle",
+      tier: 4,
+    }),
+    false,
   );
 });
 

@@ -1,6 +1,6 @@
 const FALLBACK_CATEGORY_SLUGS = new Set([
   "personal-other",
-  "personal-other-vehicle-use",
+  "personal-other-vehicle",
 ]);
 
 export function sortPriorityCategories(categories) {

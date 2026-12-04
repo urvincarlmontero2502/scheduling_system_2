@@ -18,6 +18,7 @@ test("sorts alphabetically without tier or sort order and keeps the facility fal
 
 test("keeps the vehicle fallback last", () => {
   const categories = [
+    { slug: "personal-other-vehicle", name: "Personal / other vehicle use" },
     { slug: "personal-other-vehicle-use", name: "Personal / other vehicle use" },
     { slug: "official-event-transport", name: "Official event transport" },
     { slug: "gad-activity-transport", name: "GAD activity transport" },
@@ -29,6 +30,7 @@ test("keeps the vehicle fallback last", () => {
       "gad-activity-transport",
       "official-event-transport",
       "personal-other-vehicle-use",
+      "personal-other-vehicle",
     ],
   );
 });

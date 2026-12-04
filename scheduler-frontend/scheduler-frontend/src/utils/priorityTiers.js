@@ -1,6 +1,6 @@
 const FALLBACK_CATEGORY_SLUGS = {
   facility: "personal-other",
-  vehicle: "personal-other-vehicle-use",
+  vehicle: "personal-other-vehicle",
 };
 
 export function filterPriorityCategoriesByType(categories, type) {
