@@ -253,6 +253,7 @@ export default function SpecialEventsMoveModal({ open, onClose }) {
         resolutions,
       });
       const movedCount = response?.data?.summary?.total || 0;
+      window.dispatchEvent(new Event("bookingUpdated"));
       toastRef.current.success(
         `Moved ${movedCount} special event reservation${movedCount === 1 ? "" : "s"}.`,
       );

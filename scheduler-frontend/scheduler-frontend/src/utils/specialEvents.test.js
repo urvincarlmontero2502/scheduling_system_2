@@ -19,6 +19,38 @@ test("marks a configured annual date range from its start year onward", () => {
   assert.equal(isRecurringSpecialEventDate("2029-07-23", templates), false);
 });
 
+test("hides recurring markers when all resources were moved off that occurrence", () => {
+  const movedTemplate = [
+    {
+      ...templates[0],
+      resource_ids: [1, 2],
+      moved_slots: [
+        { resource_id: 1, date: "2027-07-21" },
+        { resource_id: 2, date: "2027-07-21" },
+      ],
+    },
+  ];
+
+  assert.equal(isRecurringSpecialEventDate("2027-07-21", movedTemplate), false);
+  assert.equal(isRecurringSpecialEventDate("2027-07-22", movedTemplate), true);
+  assert.equal(isRecurringSpecialEventDate("2028-07-21", movedTemplate), true);
+});
+
+test("keeps a recurring marker if one resource still occupies the original date", () => {
+  const partiallyMovedTemplate = [
+    {
+      ...templates[0],
+      resource_ids: [1, 2],
+      moved_slots: [{ resource_id: 1, date: "2027-07-21" }],
+    },
+  ];
+
+  assert.equal(
+    isRecurringSpecialEventDate("2027-07-21", partiallyMovedTemplate),
+    true,
+  );
+});
+
 test("ignores invalid dates and empty template lists", () => {
   assert.equal(isRecurringSpecialEventDate("not-a-date", templates), false);
   assert.equal(isRecurringSpecialEventDate("2028-07-21"), false);
