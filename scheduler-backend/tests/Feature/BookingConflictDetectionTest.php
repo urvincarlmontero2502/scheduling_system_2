@@ -523,9 +523,29 @@ class BookingConflictDetectionTest extends TestCase
             ->json();
         $facilitySlugs = array_column($facilityCategories, 'slug');
         $vehicleSlugs = array_column($vehicleCategories, 'slug');
+        $publicFields = [
+            'id',
+            'slug',
+            'name',
+            'description',
+            'allows_document',
+            'requires_document',
+            'applies_to',
+        ];
 
         sort($facilitySlugs);
         sort($vehicleSlugs);
+
+        foreach ([$facilityCategories, $vehicleCategories] as $categories) {
+            foreach ($categories as $category) {
+                $fields = array_keys($category);
+                sort($fields);
+                $expectedFields = $publicFields;
+                sort($expectedFields);
+
+                $this->assertSame($expectedFields, $fields);
+            }
+        }
 
         $this->assertSame([
             'class-academic',
@@ -589,6 +609,13 @@ class BookingConflictDetectionTest extends TestCase
 
         foreach ($categories as $category) {
             $this->assertArrayHasKey('applies_to', $category);
+            $this->assertArrayHasKey('tier', $category);
+            $this->assertArrayHasKey('safety_score', $category);
+            $this->assertArrayHasKey('mandated_score', $category);
+            $this->assertArrayHasKey('time_sensitivity_score', $category);
+            $this->assertArrayHasKey('people_affected_score', $category);
+            $this->assertArrayHasKey('weight', $category);
+            $this->assertArrayHasKey('sort_order', $category);
         }
     }
 

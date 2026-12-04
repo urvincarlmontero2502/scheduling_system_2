@@ -1007,11 +1007,6 @@ export default function VehicleBookingModal({
                       setPriorityCategoriesRetryKey((current) => current + 1)
                     }
                   />
-                  {selectedPriorityCategory && (
-                    <p className="mt-1 text-[10.5px] leading-relaxed text-steel">
-                      {selectedPriorityCategory.description}
-                    </p>
-                  )}
                 </div>
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-ink">
@@ -1025,9 +1020,6 @@ export default function VehicleBookingModal({
                     onChange={(event) => update("activity_title", event.target.value)}
                     className="w-full rounded-md border border-line px-3 py-1.5 text-[12.5px] outline-none focus:border-brand"
                   />
-                  <p className="mt-1 text-[10px] text-steel">
-                    Display only; it does not affect priority.
-                  </p>
                 </div>
               </div>
             </div>

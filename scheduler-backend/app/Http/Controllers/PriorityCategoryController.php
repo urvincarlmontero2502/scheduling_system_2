@@ -21,9 +21,17 @@ class PriorityCategoryController extends Controller
 
         return response()->json(
             $query
-                ->orderBy('tier')
-                ->orderBy('sort_order')
-                ->get()
+                ->orderBy('name')
+                ->get([
+                    'id',
+                    'slug',
+                    'name',
+                    'description',
+                    'allows_document',
+                    'requires_document',
+                    'applies_to',
+                ])
+                ->makeHidden('weight')
         );
     }
 

@@ -517,20 +517,22 @@ export default function BookingDetailModal({
                   </div>
                 </div>
               )}
-              <div className="flex items-start gap-3">
-                <FileText size={17} className="mt-0.5 shrink-0 text-slate-400" />
-                <div>
-                  <p className="text-xs text-slate-500">Priority</p>
-                  <p className="mt-0.5 text-sm font-medium text-slate-800">
-                    {priorityScore > 1
-                      ? `Score ${priorityScore}${priorityCategory?.tier ? ` · Tier ${priorityCategory.tier}` : ""}`
-                      : `Regular priority · Score ${priorityScore}`}
-                  </p>
-                  <p className="mt-1 text-xs capitalize text-slate-500">
-                    Document: {(booking.priority_document_status || "not_required").replaceAll("_", " ")}
-                  </p>
+              {canModerate && (
+                <div className="flex items-start gap-3">
+                  <FileText size={17} className="mt-0.5 shrink-0 text-slate-400" />
+                  <div>
+                    <p className="text-xs text-slate-500">Priority</p>
+                    <p className="mt-0.5 text-sm font-medium text-slate-800">
+                      {priorityScore > 1
+                        ? `Score ${priorityScore}${priorityCategory?.tier ? ` · Tier ${priorityCategory.tier}` : ""}`
+                        : `Regular priority · Score ${priorityScore}`}
+                    </p>
+                    <p className="mt-1 text-xs capitalize text-slate-500">
+                      Document: {(booking.priority_document_status || "not_required").replaceAll("_", " ")}
+                    </p>
+                  </div>
                 </div>
-              </div>
+              )}
               <div className="flex items-start gap-3 sm:col-span-2">
                 <MapPin size={17} className="mt-0.5 shrink-0 text-slate-400" />
                 <div>

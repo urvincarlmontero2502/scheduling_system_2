@@ -1202,18 +1202,20 @@ export default function BookingHistory() {
                       </div>
                     </div>
                   )}
-                  <div className="flex items-start gap-3">
-                    <FileText size={17} className="mt-0.5 shrink-0 text-slate-400" />
-                    <div>
-                      <p className="text-xs text-slate-500">Priority</p>
-                      <p className="mt-0.5 text-sm font-medium capitalize text-slate-800">
-                        {selectedBooking.priority_category?.name ||
-                          selectedBooking.purpose_category ||
-                          "Regular priority"} · score{" "}
-                        {selectedBooking.priority_score ?? 1}
-                      </p>
+                  {user?.role === "admin" && (
+                    <div className="flex items-start gap-3">
+                      <FileText size={17} className="mt-0.5 shrink-0 text-slate-400" />
+                      <div>
+                        <p className="text-xs text-slate-500">Priority</p>
+                        <p className="mt-0.5 text-sm font-medium capitalize text-slate-800">
+                          {selectedBooking.priority_category?.name ||
+                            selectedBooking.purpose_category ||
+                            "Regular priority"} · score{" "}
+                          {selectedBooking.priority_score ?? 1}
+                        </p>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               </section>
 
