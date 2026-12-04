@@ -41,6 +41,8 @@ php artisan migrate --force || echo "Migrations completed (some may have already
 php artisan migrate --path=database/migrations/2026_11_18_000004_add_soft_deletes_to_users_table.php --force
 php artisan migrate --path=database/migrations/2026_11_18_000005_create_special_event_templates_table.php --force
 php artisan migrate --path=database/migrations/2026_11_18_000006_add_special_event_template_id_to_booking_request.php --force
+php artisan migrate --path=database/migrations/2026_12_04_074407_create_priority_event_batches_table.php --force
+php artisan migrate --path=database/migrations/2026_12_03_072554_create_special_event_moves_table.php --force
 
 # Optional one-time seeding: set RUN_SEED=true in Render, deploy once, then remove it
 if [ "$RUN_SEED" = "true" ]; then
