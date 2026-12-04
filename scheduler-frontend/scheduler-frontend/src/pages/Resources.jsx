@@ -26,6 +26,7 @@ import {
 } from "../utils/cache";
 import VehicleBookingModal from "../components/VehicleBookingModal";
 import FacilityBookingModal from "../components/FacilityBookingModal";
+import SpecialEventOverrideResult from "../components/SpecialEventOverrideResult";
 import { SkeletonResourceCard } from "../components/Skeleton";
 import ConfirmModal from "../components/ConfirmModal";
 import { compressImageFile } from "../utils/imageCompression";
@@ -132,6 +133,8 @@ export default function Resources() {
   const [confirmModalData, setConfirmModalData] = useState(null);
   const [confirmActionType, setConfirmActionType] = useState(null); // "delete" or "maintenance"
   const [selectedResource, setSelectedResource] = useState(null);
+  const [specialEventOverrideResult, setSpecialEventOverrideResult] =
+    useState(null);
   const [resourceType, setResourceType] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [blockedPeriods, setBlockedPeriods] = useState([]);
@@ -914,6 +917,7 @@ export default function Resources() {
           setResourceType(null);
         }}
         onSubmit={handleBookingSubmit}
+        onOverrideApplied={setSpecialEventOverrideResult}
         selectedVehicle={selectedResource}
         availableVehicles={resources.filter(
           (resource) => resource.type?.toLowerCase() === "vehicle",
@@ -928,10 +932,15 @@ export default function Resources() {
           setResourceType(null);
         }}
         onSubmit={handleBookingSubmit}
+        onOverrideApplied={setSpecialEventOverrideResult}
         selectedFacility={selectedResource}
         availableFacilities={resources.filter(
           (resource) => resource.type?.toLowerCase() === "facility",
         )}
+      />
+      <SpecialEventOverrideResult
+        result={specialEventOverrideResult}
+        onDismiss={() => setSpecialEventOverrideResult(null)}
       />
 
       {/* Add / Edit Resource Modal */}

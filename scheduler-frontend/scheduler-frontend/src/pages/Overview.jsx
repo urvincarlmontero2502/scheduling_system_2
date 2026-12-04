@@ -23,6 +23,7 @@ import {
 import * as api from "../api/endpoints";
 import FacilityBookingModal from "../components/FacilityBookingModal";
 import VehicleBookingModal from "../components/VehicleBookingModal";
+import SpecialEventOverrideResult from "../components/SpecialEventOverrideResult";
 
 async function fetchGlobalBookingStats() {
   const response = await api.fetchDashboardStats();
@@ -84,6 +85,8 @@ export default function Overview() {
   const stats = statsRecords[0] || {};
 
   const [selectedResource, setSelectedResource] = useState(null);
+  const [specialEventOverrideResult, setSpecialEventOverrideResult] =
+    useState(null);
   // URL-synchronized sub-tab state
   const [mainFilter, setMainFilter] = useTabUrlSync("tab", "all");
   const [vehicleSubFilter, setVehicleSubFilter] = useState("all");
@@ -836,6 +839,7 @@ export default function Overview() {
         isOpen={!!selectedResource && resourceType === "facility"}
         onClose={() => setSelectedResource(null)}
         onSubmit={handleBookingSubmit}
+        onOverrideApplied={setSpecialEventOverrideResult}
         selectedFacility={selectedResource}
         availableFacilities={resources.filter(
           (resource) => resource.type?.toLowerCase() === "facility",
@@ -848,12 +852,17 @@ export default function Overview() {
         isOpen={!!selectedResource && resourceType === "vehicle"}
         onClose={() => setSelectedResource(null)}
         onSubmit={handleBookingSubmit}
+        onOverrideApplied={setSpecialEventOverrideResult}
         selectedVehicle={selectedResource}
         onSelectVehicle={setSelectedResource}
         availableVehicles={resources.filter(
           (resource) => resource.type?.toLowerCase() === "vehicle",
         )}
         isDirectUse={isSuperAdmin}
+      />
+      <SpecialEventOverrideResult
+        result={specialEventOverrideResult}
+        onDismiss={() => setSpecialEventOverrideResult(null)}
       />
     </div>
   );
