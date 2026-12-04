@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\ActivityLogger;
+use Aws\Exception\AwsException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -13,6 +14,8 @@ use Throwable;
 class SystemSettingsController extends Controller
 {
     private const BOOKING_REMINDER_KEY = 'booking_reminder_days_before';
+
+    private const BOOKING_DECISION_WINDOW_KEY = 'booking_decision_window_seconds';
 
     public function showBookingReminder(): JsonResponse
     {
@@ -174,6 +177,53 @@ class SystemSettingsController extends Controller
         ]);
     }
 
+    public function showBookingDecisionWindow(): JsonResponse
+    {
+        $seconds = DB::table('system_settings')
+            ->where('key', self::BOOKING_DECISION_WINDOW_KEY)
+            ->value('value');
+
+        return response()->json([
+            'seconds' => $seconds === null ? 30 : (int) $seconds,
+        ]);
+    }
+
+    public function updateBookingDecisionWindow(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'seconds' => ['required', 'integer', 'min:0', 'max:300'],
+        ]);
+        $oldSeconds = (int) (DB::table('system_settings')
+            ->where('key', self::BOOKING_DECISION_WINDOW_KEY)
+            ->value('value') ?? 30);
+        $seconds = (int) $validated['seconds'];
+
+        DB::table('system_settings')->upsert(
+            [[
+                'key' => self::BOOKING_DECISION_WINDOW_KEY,
+                'value' => (string) $seconds,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]],
+            ['key'],
+            ['value', 'updated_at']
+        );
+
+        app(ActivityLogger::class)->record(
+            $request->user(),
+            'settings.booking_decision_window_updated',
+            sprintf('Changed the booking decision window from %d to %d seconds.', $oldSeconds, $seconds),
+            'system_setting',
+            self::BOOKING_DECISION_WINDOW_KEY,
+            ['old_seconds' => $oldSeconds, 'new_seconds' => $seconds]
+        );
+
+        return response()->json([
+            'message' => 'Booking decision window saved.',
+            'seconds' => $seconds,
+        ]);
+    }
+
     /** One safe line: error class, AWS error code if any, and a trimmed message with keys removed. */
     private function describe(string $step, Throwable $e): string
     {
@@ -219,7 +269,7 @@ class SystemSettingsController extends Controller
     private function awsErrorCode(Throwable $e): ?string
     {
         for ($x = $e; $x !== null; $x = $x->getPrevious()) {
-            if ($x instanceof \Aws\Exception\AwsException && $x->getAwsErrorCode()) {
+            if ($x instanceof AwsException && $x->getAwsErrorCode()) {
                 return (string) $x->getAwsErrorCode();
             }
         }

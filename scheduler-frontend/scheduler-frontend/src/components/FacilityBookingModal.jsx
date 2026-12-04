@@ -99,6 +99,9 @@ export default function FacilityBookingModal({
   const [priorityCategoriesRetryKey, setPriorityCategoriesRetryKey] = useState(0);
   const [currentMonthDate, setCurrentMonthDate] = useState(new Date());
   const [submitting, setSubmitting] = useState(false);
+  const [pendingBookingId, setPendingBookingId] = useState(null);
+  const [decisionStatus, setDecisionStatus] = useState("");
+  const [decisionMessage, setDecisionMessage] = useState("");
   const [bookings, setBookings] = useState([]);
   const [suggestedSlots, setSuggestedSlots] = useState([]);
   const [submitAlternatives, setSubmitAlternatives] = useState([]);
@@ -111,6 +114,83 @@ export default function FacilityBookingModal({
     (category) =>
       String(category.id) === String(formData.priority_category_id),
   );
+
+  const handleModalClose = () => {
+    setPendingBookingId(null);
+    setDecisionStatus("");
+    setDecisionMessage("");
+    setSubmitError(null);
+    setSuggestedSlots([]);
+    setSubmitAlternatives([]);
+    setSubmitRecommendations([]);
+    onClose();
+  };
+
+  const handleBookingAccepted = (response) => {
+    const booking = response?.data?.booking || response?.data || {};
+    if (booking.status === "processing" && booking.booking_id) {
+      setPendingBookingId(booking.booking_id);
+      setDecisionStatus("processing");
+      setDecisionMessage("Checking availability...");
+      return;
+    }
+
+    setPendingBookingId(null);
+    setDecisionStatus(booking.status || "confirmed");
+    setDecisionMessage(
+      booking.status === "cancelled"
+        ? booking.cancellation_reason || "The booking could not be confirmed."
+        : "Booking confirmed.",
+    );
+  };
+
+  useEffect(() => {
+    if (!isOpen || !pendingBookingId) return undefined;
+    let active = true;
+    let polling = false;
+    const pollStatus = async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        const { data } = await api.fetchBookingStatus(pendingBookingId);
+        if (!active) return;
+        if (data.status === "processing") {
+          setDecisionMessage("Checking availability...");
+          return;
+        }
+        setPendingBookingId(null);
+        setDecisionStatus(data.status);
+        setDecisionMessage(
+          data.reason || (data.status === "confirmed" ? "Booking confirmed." : "Booking cancelled."),
+        );
+        if (data.status === "cancelled") {
+          setSubmitError(data.reason || "The requested time slot was assigned to another booking.");
+          setSuggestedSlots(data.suggestions || []);
+          setSubmitAlternatives(data.alternatives || []);
+          setSubmitRecommendations(data.recommendations || []);
+        }
+      } catch {
+        if (active) setDecisionMessage("Still checking availability...");
+      } finally {
+        polling = false;
+      }
+    };
+
+    pollStatus();
+    const intervalId = window.setInterval(pollStatus, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [isOpen, pendingBookingId]);
+
+  useEffect(() => {
+    if (isOpen) return;
+    setPendingBookingId(null);
+    setDecisionStatus("");
+    setDecisionMessage("");
+    setSubmitError(null);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -478,7 +558,7 @@ export default function FacilityBookingModal({
     setSubmitting(true);
     setSubmitError(null);
     Promise.resolve(onSubmit(payload))
-      .then(onClose)
+      .then(handleBookingAccepted)
       .catch((err) => {
         setSubmitError(err?.message || "The selected suggestion is no longer available.");
         setSubmitAlternatives(err?.alternatives || []);
@@ -739,9 +819,7 @@ export default function FacilityBookingModal({
       }
     });
     Promise.resolve(onSubmit(payload))
-      .then(() => {
-        onClose();
-      })
+      .then(handleBookingAccepted)
       .catch((err) => {
         if (err?.type === "conflict") {
           setSubmitError(err.message);
@@ -760,7 +838,7 @@ export default function FacilityBookingModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center sm:items-center bg-black/50 p-4"
-      onClick={onClose}>
+      onClick={handleModalClose}>
       <div
         className="w-[95%] max-w-5xl max-h-[90vh] flex flex-col rounded-2xl bg-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}>
@@ -773,7 +851,7 @@ export default function FacilityBookingModal({
               Type: Facility
             </p>
           </div>
-          <button onClick={onClose} className="p-1 text-steel hover:text-ink">
+          <button onClick={handleModalClose} className="p-1 text-steel hover:text-ink">
             <X size={18} />
           </button>
         </div>
@@ -1244,6 +1322,16 @@ export default function FacilityBookingModal({
                 <p className="text-[11px] text-steel">Checking availability...</p>
               </div>
             )}
+            {decisionStatus === "processing" && (
+              <p role="status" className="mr-auto mb-2 w-full text-[11px] text-blue-700">
+                {decisionMessage || "Checking availability..."}
+              </p>
+            )}
+            {decisionStatus === "confirmed" && (
+              <p role="status" className="mr-auto mb-2 w-full text-[11px] font-medium text-green-700">
+                {decisionMessage}
+              </p>
+            )}
             {submitError && (
               <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
                 <div className="rounded-lg border border-rose-200/50 bg-rose-50 px-3 py-2.5">
@@ -1282,13 +1370,13 @@ export default function FacilityBookingModal({
             <div className="ml-auto flex shrink-0 items-center gap-3 self-end">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleModalClose}
                 className="rounded-md border border-line px-4 py-1.5 text-[13px] text-steel hover:bg-paper">
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={!canSubmit || submitting}
+                disabled={!canSubmit || submitting || Boolean(decisionStatus)}
                 className="rounded-md bg-brand px-4 py-1.5 text-[12px] font-medium text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50 flex items-center justify-center gap-2"
               >
                 {submitting ? (

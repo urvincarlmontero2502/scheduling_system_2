@@ -45,12 +45,16 @@ return [
     'google' => [
         'client_id' => env('GOOGLE_CLIENT_ID'),
         'client_secret' => env('GOOGLE_CLIENT_SECRET'),
-        'redirect' => rtrim($frontendUrl, '/') . '/auth/google/callback',
+        'redirect' => rtrim($frontendUrl, '/').'/auth/google/callback',
     ],
 
     'brevo' => [
         'key' => env('BREVO_API_KEY'),
         'sms_sender' => env('BREVO_SMS_SENDER'),
+    ],
+
+    'booking_resolver' => [
+        'token' => env('BOOKING_RESOLVER_TOKEN'),
     ],
 
 ];

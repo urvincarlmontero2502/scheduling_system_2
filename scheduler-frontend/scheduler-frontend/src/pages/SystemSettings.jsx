@@ -33,6 +33,12 @@ export default function SystemSettings() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [decisionWindowSeconds, setDecisionWindowSeconds] = useState("30");
+  const [savedDecisionWindowSeconds, setSavedDecisionWindowSeconds] = useState("30");
+  const [decisionWindowLoading, setDecisionWindowLoading] = useState(false);
+  const [decisionWindowSaving, setDecisionWindowSaving] = useState(false);
+  const [decisionWindowError, setDecisionWindowError] = useState("");
+  const [decisionWindowSuccess, setDecisionWindowSuccess] = useState("");
   const [priorityCategories, setPriorityCategories] = useState([]);
   const [priorityLoading, setPriorityLoading] = useState(false);
   const [priorityError, setPriorityError] = useState("");
@@ -80,6 +86,33 @@ export default function SystemSettings() {
         if (active) setLoading(false);
       });
 
+    return () => {
+      active = false;
+    };
+  }, [user?.role]);
+
+  useEffect(() => {
+    if (user?.role !== "admin") return undefined;
+    let active = true;
+    setDecisionWindowLoading(true);
+    api.fetchBookingDecisionWindow()
+      .then(({ data }) => {
+        if (active) {
+          setDecisionWindowSeconds(String(data.seconds));
+          setSavedDecisionWindowSeconds(String(data.seconds));
+        }
+      })
+      .catch((requestError) => {
+        if (active) {
+          setDecisionWindowError(
+            requestError.response?.data?.message ||
+              "Could not load the booking decision window.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setDecisionWindowLoading(false);
+      });
     return () => {
       active = false;
     };
@@ -237,10 +270,31 @@ export default function SystemSettings() {
     }
   };
 
+  const saveDecisionWindow = async () => {
+    setDecisionWindowSaving(true);
+    setDecisionWindowError("");
+    setDecisionWindowSuccess("");
+    try {
+      const { data } = await api.updateBookingDecisionWindow(
+        Number(decisionWindowSeconds),
+      );
+      setDecisionWindowSeconds(String(data.seconds));
+      setSavedDecisionWindowSeconds(String(data.seconds));
+      setDecisionWindowSuccess("Decision window saved.");
+    } catch (requestError) {
+      setDecisionWindowError(
+        requestError.response?.data?.message ||
+          "Could not save the decision window.",
+      );
+    } finally {
+      setDecisionWindowSaving(false);
+    }
+  };
+
   if (user?.role !== "admin") {
     return (
       <section className="mx-auto max-w-3xl rounded-xl border border-red-200 bg-white p-6 text-red-700">
-        You do not have permission to change reminder settings.
+        You do not have permission to change system settings.
       </section>
     );
   }
@@ -352,6 +406,71 @@ export default function SystemSettings() {
             {saving ? "Saving..." : "Save reminder setting"}
           </button>
         </div>
+      </div>
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+        <div className="flex items-start gap-4">
+          <div className="rounded-xl bg-amber-50 p-3 text-amber-700">
+            <Clock3 size={22} />
+          </div>
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">
+              Decision window
+            </h2>
+            <p className="mt-1 text-sm leading-6 text-slate-600">
+              Overlapping requests wait for this many seconds before the system
+              compares their purpose-category tiers. Use 0 for instant,
+              first-come-first-served confirmation.
+            </p>
+          </div>
+        </div>
+        <div className="mt-5 flex flex-wrap items-end gap-3">
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium text-slate-700">
+              Seconds (0–300)
+            </span>
+            <input
+              type="number"
+              min="0"
+              max="300"
+              step="1"
+              value={decisionWindowSeconds}
+              disabled={decisionWindowLoading || decisionWindowSaving}
+              onChange={(event) => {
+                setDecisionWindowSeconds(event.target.value);
+                setDecisionWindowError("");
+                setDecisionWindowSuccess("");
+              }}
+              className="w-40 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={saveDecisionWindow}
+            disabled={
+              decisionWindowLoading ||
+              decisionWindowSaving ||
+              !/^\d+$/.test(decisionWindowSeconds) ||
+              Number(decisionWindowSeconds) > 300 ||
+              decisionWindowSeconds === savedDecisionWindowSeconds
+            }
+            className="inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Save size={16} />
+            {decisionWindowSaving ? "Saving..." : "Save decision window"}
+          </button>
+        </div>
+        {decisionWindowError && (
+          <p role="alert" className="mt-4 flex items-start gap-2 text-sm text-red-700">
+            <AlertCircle size={18} className="mt-0.5 shrink-0" />
+            {decisionWindowError}
+          </p>
+        )}
+        {decisionWindowSuccess && (
+          <p role="status" className="mt-4 flex items-center gap-2 text-sm text-green-700">
+            <CheckCircle size={18} />
+            {decisionWindowSuccess}
+          </p>
+        )}
       </div>
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <div className="flex items-start gap-4">
