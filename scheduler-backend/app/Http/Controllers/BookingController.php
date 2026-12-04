@@ -250,6 +250,10 @@ class BookingController extends Controller
     public function calendar(Request $request)
     {
         $viewer = $request->user();
+        if (! $viewer) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
         if ($viewer?->isAdmin()) {
             app(BookingDecisionService::class)->resolveDueGroups();
         }
