@@ -26,7 +26,6 @@ import {
 } from "lucide-react";
 import { findAvailableAlternativeResources } from "../utils/bookingAlternatives";
 import PriorityCategoryPicker from "./PriorityCategoryPicker";
-import SpecialEventOverrideResult from "./SpecialEventOverrideResult";
 import SpecialEventReallocationPicker from "./SpecialEventReallocationPicker";
 import {
   appendSpecialEventRelocations,
@@ -84,6 +83,7 @@ export default function FacilityBookingModal({
   isOpen,
   onClose,
   onSubmit,
+  onOverrideApplied,
   selectedFacility,
   availableFacilities = [],
 }) {
@@ -129,9 +129,6 @@ export default function FacilityBookingModal({
   const [relocationMonth, setRelocationMonth] = useState("");
   const [reallocationNotice, setReallocationNotice] = useState("");
   const [refreshingReallocation, setRefreshingReallocation] = useState(false);
-  const [appliedOverride, setAppliedOverride] = useState(null);
-  const [overrideUndoState, setOverrideUndoState] = useState(null);
-  const [undoingOverride, setUndoingOverride] = useState(false);
   const [conflictDetailsHidden, setConflictDetailsHidden] = useState(false);
   const minimumBookingDate = getTodayDateInManila();
   const selectedPriorityCategory = priorityCategories.find(
@@ -154,9 +151,6 @@ export default function FacilityBookingModal({
     setReallocationDialogOpen(false);
     setRelocationMonth("");
     setReallocationNotice("");
-    setAppliedOverride(null);
-    setOverrideUndoState(null);
-    setUndoingOverride(false);
     setConflictDetailsHidden(false);
     onClose();
   };
@@ -177,15 +171,13 @@ export default function FacilityBookingModal({
       }))
       .filter((event) => event.selectedCandidate);
     if (isSuperAdmin && booking.priority_event_batch_id && relocatedEvents.length) {
-      setAppliedOverride({
+      onOverrideApplied({
         batchId: booking.priority_event_batch_id,
         bookingId: booking.booking_id,
         events: relocatedEvents,
       });
-      setReallocationPlan(null);
-      setReallocationChoices({});
-      setReallocationSubmission(null);
-      setDecisionMessage("Booking confirmed and special event relocated.");
+      handleModalClose();
+      return;
     } else {
       setDecisionMessage(
         booking.status === "cancelled"
@@ -195,33 +187,6 @@ export default function FacilityBookingModal({
     }
     setPendingBookingId(null);
     setDecisionStatus(booking.status || "confirmed");
-  };
-
-  const handleUndoOverride = async () => {
-    if (!appliedOverride?.batchId || undoingOverride) return;
-
-    setUndoingOverride(true);
-    setOverrideUndoState(null);
-    try {
-      const { data } = await api.undoPriorityEvent(appliedOverride.batchId);
-      setOverrideUndoState({
-        undone: Boolean(data?.undone),
-        message: data?.message || "",
-        blockers: data?.blockers || [],
-      });
-      if (data?.undone) {
-        window.dispatchEvent(new Event("bookingUpdated"));
-      }
-    } catch (error) {
-      const data = error?.response?.data || {};
-      setOverrideUndoState({
-        undone: false,
-        message: data.message || "Undo failed. The booking and event were not changed.",
-        blockers: data.blockers || [],
-      });
-    } finally {
-      setUndoingOverride(false);
-    }
   };
 
   useEffect(() => {
@@ -1378,16 +1343,6 @@ export default function FacilityBookingModal({
           </div>
           {/* Close grid + scroll body, open fixed footer */}
           </div>
-          {isSuperAdmin && appliedOverride && (
-            <div className="mt-4">
-              <SpecialEventOverrideResult
-                result={appliedOverride}
-                undoState={overrideUndoState}
-                undoing={undoingOverride}
-                onUndo={handleUndoOverride}
-              />
-            </div>
-          )}
           </div>
           <div className="flex flex-wrap items-end justify-end gap-3 px-6 py-4 border-t border-gray-200 flex-shrink-0 bg-white z-10">
             {shouldShowBookingConflict(conflict, isSuperAdmin, reallocationPlan) && (
@@ -1623,7 +1578,7 @@ export default function FacilityBookingModal({
           </div>
         </form>
       </div>
-      {isSuperAdmin && reallocationPlan && !appliedOverride && reallocationDialogOpen && (
+      {isSuperAdmin && reallocationPlan && reallocationDialogOpen && (
         <SpecialEventReallocationPicker
           plan={reallocationPlan}
           selections={reallocationChoices}
