@@ -13,6 +13,7 @@ use App\Models\Resource;
 use App\Models\User;
 use App\Services\ActivityLogger;
 use App\Services\BookingAvailabilityService;
+use App\Services\BookingDecisionService;
 use App\Services\BookingPriorityService;
 use Carbon\Carbon;
 use Exception;
@@ -69,6 +70,10 @@ class BookingController extends Controller
             $user = $request->user();
             if (! $user) {
                 return response()->json(['message' => 'Unauthenticated.'], 401);
+            }
+
+            if ($user->isAdmin()) {
+                app(BookingDecisionService::class)->resolveDueGroups();
             }
 
             $query = BookingRequest::with([
@@ -173,6 +178,7 @@ class BookingController extends Controller
                         ->whereIn('decision', ['displaced_to_pending', 'verified_conflict_unresolved'])
                         ->sortByDesc('created_at')
                         ->first()?->details['schedule_alternatives'] ?? [],
+                    'cancellation_reason' => $b->cancellation_reason,
                 ];
 
                 if ($user->isApprover()) {
@@ -244,7 +250,12 @@ class BookingController extends Controller
     public function calendar(Request $request)
     {
         $viewer = $request->user();
+        if ($viewer?->isAdmin()) {
+            app(BookingDecisionService::class)->resolveDueGroups();
+        }
+
         $bookings = BookingRequest::with(['resource', 'user', 'vehicles'])
+            ->where('status', '!=', 'processing')
             ->orderBy('start_date')
             ->orderBy('booking_id')
             ->get();
@@ -664,13 +675,18 @@ class BookingController extends Controller
             */
 
             $priorityService = app(BookingPriorityService::class);
+            $decisionService = app(BookingDecisionService::class);
+            $decisionService->resolveDueGroups($resourceIds);
+            $decisionWindowSeconds = $decisionService->windowSeconds();
             $result = DB::transaction(function () use (
                 $user,
                 $validated,
                 $resourceId,
                 $resourceIds,
                 $category,
-                $priorityService
+                $priorityService,
+                $decisionService,
+                $decisionWindowSeconds
             ) {
                 $lockedResources = Resource::whereIn('resource_id', $resourceIds)
                     ->orderBy('resource_id')
@@ -797,53 +813,28 @@ class BookingController extends Controller
                 };
 
                 if ($conflicts !== []) {
-                    $higherTierWins = true;
-                    foreach ($conflicts as $conflict) {
-                        $conflictingBooking = $conflict['booking'];
-                        $conflictingTier = (int) ($conflictingBooking->priority_tier ?? 4);
-                        if ($priorityTier >= $conflictingTier) {
-                            $higherTierWins = false;
-                            break;
-                        }
-                    }
-
-                    $requestedStart = Carbon::parse(
-                        $validated['start_date'].' '.($validated['start_time'] ?? '00:00:00'),
-                        'Asia/Manila'
-                    );
-                    $startsWithin24Hours = $requestedStart->lessThanOrEqualTo(
-                        Carbon::now('Asia/Manila')->addHours(24)
-                    );
-                    if (! $higherTierWins || ($startsWithin24Hours && $priorityTier !== 1)) {
-                        return [
-                            'conflicts' => $conflicts,
-                            'resources' => $lockedResources,
-                        ];
-                    }
-
-                    $booking = $persistBooking('pending', 'awaiting_higher_tier_resolution');
-                    $resolution = $priorityService->resolveHigherTierBooking($booking, $user, false);
-                    if (! $resolution['confirmed']) {
-                        throw new HttpResponseException($this->bookingConflictResponse(
-                            $conflicts,
-                            $resourceIds,
-                            $lockedResources,
-                            $validated['start_date'],
-                            $validated['end_date'],
-                            $validated['start_time'] ?? null,
-                            $validated['end_time'] ?? null
-                        ));
-                    }
-
                     return [
-                        'booking' => $booking,
-                        'resources' => $selectedResources,
+                        'conflicts' => $conflicts,
+                        'resources' => $lockedResources,
                     ];
                 }
 
-                $booking = $persistBooking('confirmed', 'confirmed_by_category');
+                $isProcessing = $decisionWindowSeconds > 0;
+                $booking = $persistBooking(
+                    $isProcessing ? 'processing' : 'confirmed',
+                    $isProcessing ? 'decision_window_opened' : 'confirmed_first_come'
+                );
+                if ($isProcessing) {
+                    $booking->update([
+                        'decision_at' => $decisionService->decisionAtFor($booking, $decisionWindowSeconds),
+                    ]);
+                }
 
-                return ['booking' => $booking, 'resources' => $selectedResources];
+                return [
+                    'booking' => $booking,
+                    'resources' => $selectedResources,
+                    'processing' => $isProcessing,
+                ];
             });
             if (isset($result['response'])) {
                 return $result['response'];
@@ -907,6 +898,13 @@ class BookingController extends Controller
             }
             $booking = $result['booking'];
             $selectedResources = $result['resources'];
+
+            if ($result['processing'] ?? false) {
+                return response()->json(
+                    $booking->load(['resource', 'user', 'vehicles'])->toArray(),
+                    202
+                );
+            }
 
             // Notify administrators of a booking confirmed automatically.
             $admins = User::where('role', 'admin')->get();
@@ -987,6 +985,59 @@ class BookingController extends Controller
         }
     }
 
+    public function bookingStatus(Request $request, BookingRequest $booking)
+    {
+        $user = $request->user();
+        if (! $user) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
+        $isSameBarangayAdmin = $user->isBarangayAdmin()
+            && $booking->user?->barangay !== null
+            && $booking->user->barangay === $user->barangay;
+        if (
+            ! $user->isAdmin()
+            && (int) $booking->user_id !== (int) $user->user_id
+            && ! $isSameBarangayAdmin
+        ) {
+            return response()->json(['message' => 'Forbidden.'], 403);
+        }
+
+        app(BookingDecisionService::class)->resolveDueGroups($this->resourceIdsForBooking($booking));
+        $booking->refresh();
+        $resolution = $booking->resolution_suggestions ?? [];
+        $response = [
+            'booking_id' => $booking->booking_id,
+            'status' => $booking->status,
+            'reason' => $booking->cancellation_reason,
+            'decision_at' => $booking->decision_at?->toIso8601String(),
+            'suggestions' => $resolution['suggestions'] ?? [],
+            'alternatives' => $resolution['alternatives'] ?? [],
+            'recommendations' => $resolution['recommendations'] ?? [],
+        ];
+        if ($user->isApprover()) {
+            $response['priority_tier'] = (int) ($booking->priority_tier ?? 4);
+        }
+
+        return response()->json($response);
+    }
+
+    public function resolveDueInternal(Request $request)
+    {
+        $expectedToken = (string) config('services.booking_resolver.token', '');
+        $providedToken = (string) ($request->bearerToken() ?: $request->header('X-Internal-Token', ''));
+        if ($expectedToken === '') {
+            return response()->json(['message' => 'Booking resolver is not configured.'], 503);
+        }
+        if ($providedToken === '' || ! hash_equals($expectedToken, $providedToken)) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
+        return response()->json([
+            'resolved' => app(BookingDecisionService::class)->resolveDueGroups(),
+        ]);
+    }
+
     /**
      * @param  iterable<resource>  $resources
      */
@@ -1025,6 +1076,11 @@ class BookingController extends Controller
             if (! $user->isAdmin()) {
                 return response()->json(['message' => 'Forbidden.'], 403);
             }
+
+            app(BookingDecisionService::class)->resolveDueGroups(
+                $this->resourceIdsForBooking($booking)
+            );
+            $booking->refresh();
 
             $validated = $request->validate([
                 'status' => [

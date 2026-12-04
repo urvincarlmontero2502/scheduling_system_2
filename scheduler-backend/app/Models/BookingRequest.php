@@ -39,6 +39,9 @@ class BookingRequest extends Model
         'activity_title',
         'priority_tier',
         'priority_decision',
+        'decision_at',
+        'cancellation_reason',
+        'resolution_suggestions',
         'reference_id',
     ];
 
@@ -59,6 +62,8 @@ class BookingRequest extends Model
             'price_per_day' => 'decimal:2',
             'price_per_hour' => 'decimal:2',
             'priority_tier' => 'integer',
+            'decision_at' => 'datetime',
+            'resolution_suggestions' => 'array',
         ];
     }
 

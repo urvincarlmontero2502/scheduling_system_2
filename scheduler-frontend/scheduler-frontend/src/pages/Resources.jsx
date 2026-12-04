@@ -268,13 +268,6 @@ export default function Resources() {
       .then((response) => {
         invalidateCache(CACHE_KEYS.HEALTH);
         refetchResources();
-        setSelectedResource(null);
-        setResourceType(null);
-        toast.success(
-          response?.data?.booking?.status === "pending"
-            ? "Booking submitted for document review."
-            : "Booking confirmed.",
-        );
         window.dispatchEvent(new Event("bookingUpdated"));
         return response;
       })

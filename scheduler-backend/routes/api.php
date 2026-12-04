@@ -188,6 +188,8 @@ Route::post('/registration-lookup/verify', [RegistrationController::class, 'veri
 Route::post('/registration-lookup/cell-number', [RegistrationController::class, 'verifyCellNumberLookup'])
     ->middleware('throttle:10,1');
 
+Route::post('/internal/resolve-due-bookings', [BookingController::class, 'resolveDueInternal']);
+
 Route::middleware('auth:sanctum')->group(function () {
 
     // Authentication
@@ -210,6 +212,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/admin/settings/booking-reminder', [SystemSettingsController::class, 'showBookingReminder'])
         ->middleware('admin');
     Route::put('/admin/settings/booking-reminder', [SystemSettingsController::class, 'updateBookingReminder'])
+        ->middleware('admin');
+    Route::get('/admin/settings/booking-decision-window', [SystemSettingsController::class, 'showBookingDecisionWindow'])
+        ->middleware('admin');
+    Route::put('/admin/settings/booking-decision-window', [SystemSettingsController::class, 'updateBookingDecisionWindow'])
         ->middleware('admin');
 
     // Resources
@@ -269,6 +275,7 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware('admin');
 
     Route::get('/bookings/calendar', [BookingController::class, 'calendar']);
+    Route::get('/bookings/{booking}/status', [BookingController::class, 'bookingStatus']);
     Route::get('/bookings', [BookingController::class, 'index']);
     Route::get('/bookings/removed', [BookingController::class, 'removed']);
     Route::post('/bookings/{id}/restore', [BookingController::class, 'restore']);

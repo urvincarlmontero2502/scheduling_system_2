@@ -51,8 +51,10 @@ function formatTime(timeStr) {
 
 const STATUS_CONFIG = {
   pending: { label: "Pending", className: "border-amber-200 bg-amber-50 text-amber-700", icon: <Clock size={14} /> },
+  processing: { label: "Checking availability", className: "border-sky-200 bg-sky-50 text-sky-700", icon: <Clock size={14} /> },
   confirmed: { label: "Confirmed", className: "border-blue-200 bg-blue-50 text-blue-700", icon: <CheckCircle size={14} /> },
   rejected: { label: "Rejected", className: "border-rose-200 bg-rose-50 text-rose-700", icon: <XCircle size={14} /> },
+  cancelled: { label: "Cancelled", className: "border-rose-200 bg-rose-50 text-rose-700", icon: <XCircle size={14} /> },
 };
 
 export default function BookingDetailModal({
@@ -401,6 +403,11 @@ export default function BookingDetailModal({
                 </span>
               </div>
             </div>
+            {canModerate && booking.priority_decision === "lost_slot" && (
+              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                Lost to a higher-tier request in the same decision window
+              </p>
+            )}
           </section>
 
           <section className="border-b border-slate-100 pb-5">

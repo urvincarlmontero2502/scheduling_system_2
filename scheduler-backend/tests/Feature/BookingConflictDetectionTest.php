@@ -8,6 +8,7 @@ use App\Models\BookingRequest;
 use App\Models\Resource;
 use App\Models\ResourceBlockedPeriod;
 use App\Models\User;
+use App\Services\BookingDecisionService;
 use App\Services\BookingPriorityService;
 use App\Services\BookingStatementOfAccount;
 use Carbon\Carbon;
@@ -40,6 +41,7 @@ class BookingConflictDetectionTest extends TestCase
         Schema::dropIfExists('approval');
         Schema::dropIfExists('notifications');
         Schema::dropIfExists('activity_logs');
+        Schema::dropIfExists('system_settings');
         Schema::dropIfExists('facility_details');
         Schema::dropIfExists('resources');
         Schema::dropIfExists('users');
@@ -427,8 +429,23 @@ class BookingConflictDetectionTest extends TestCase
             $table->unsignedTinyInteger('priority_score')->default(1);
             $table->unsignedTinyInteger('priority_tier')->default(4);
             $table->string('priority_decision', 48)->default('regular_priority');
+            $table->timestamp('created_at')->useCurrent();
+            $table->timestamp('decision_at')->nullable();
+            $table->text('cancellation_reason')->nullable();
+            $table->json('resolution_suggestions')->nullable();
             $table->timestamp('deleted_at')->nullable();
         });
+        Schema::create('system_settings', function (Blueprint $table) {
+            $table->string('key')->primary();
+            $table->string('value');
+            $table->timestamps();
+        });
+        DB::table('system_settings')->insert([
+            'key' => 'booking_decision_window_seconds',
+            'value' => '0',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
         Schema::create('booking_priority_audits', function (Blueprint $table) {
             $table->id();
             $table->unsignedBigInteger('booking_id')->nullable();
@@ -602,6 +619,10 @@ class BookingConflictDetectionTest extends TestCase
 
     public function test_vehicle_fallback_migration_is_idempotent_and_preserves_existing_categories(): void
     {
+        Schema::table('priority_categories', function (Blueprint $table) {
+            $table->boolean('allows_document')->default(false);
+            $table->boolean('requires_document')->default(false);
+        });
         $existingCategories = DB::table('priority_categories')
             ->where('slug', '!=', 'personal-other-vehicle')
             ->orderBy('id')
@@ -609,7 +630,6 @@ class BookingConflictDetectionTest extends TestCase
             ->map(fn (object $category): array => (array) $category)
             ->all();
         $maximumVehicleSortOrder = (int) DB::table('priority_categories')
-            ->where('applies_to', 'vehicle')
             ->where('slug', '!=', 'personal-other-vehicle')
             ->max('sort_order');
         DB::table('priority_categories')
@@ -639,6 +659,8 @@ class BookingConflictDetectionTest extends TestCase
         $this->assertSame(0, (int) $vehicleFallback->mandated_score);
         $this->assertSame(0, (int) $vehicleFallback->time_sensitivity_score);
         $this->assertSame(0, (int) $vehicleFallback->people_affected_score);
+        $this->assertSame(0, (int) $vehicleFallback->allows_document);
+        $this->assertSame(0, (int) $vehicleFallback->requires_document);
         $currentExistingCategories = DB::table('priority_categories')
             ->where('slug', '!=', 'personal-other-vehicle')
             ->orderBy('id')
@@ -1562,7 +1584,7 @@ class BookingConflictDetectionTest extends TestCase
         $this->assertDatabaseCount('booking_request', 0);
     }
 
-    public function test_higher_tier_booking_displaces_a_lower_tier_booking_without_documents(): void
+    public function test_higher_tier_request_cannot_displace_a_confirmed_booking(): void
     {
         $existingBooking = $this->createBooking(
             'confirmed',
@@ -1579,35 +1601,15 @@ class BookingConflictDetectionTest extends TestCase
         $payload['priority_category_id'] = 8;
 
         $this->postJson('/api/bookings', $payload)
-            ->assertCreated()
-            ->assertJsonPath('status', 'confirmed')
-            ->assertJsonMissingPath('priority_tier')
-            ->assertJsonPath('priority_decision', 'higher_tier_priority_bump');
+            ->assertConflict()
+            ->assertJsonPath('conflict', true);
 
         $this->assertDatabaseHas('booking_request', [
             'booking_id' => $existingBooking->booking_id,
-            'status' => 'pending',
+            'status' => 'confirmed',
             'priority_tier' => 3,
-            'priority_decision' => 'displaced_by_higher_tier_booking',
         ]);
-        $this->assertDatabaseHas('booking_request', [
-            'priority_category_id' => 8,
-            'priority_tier' => 1,
-        ]);
-        $this->assertDatabaseHas('booking_priority_audits', [
-            'booking_id' => $existingBooking->booking_id,
-            'decision' => 'displaced_to_pending',
-        ]);
-        $bookingResponse = $this->getJson('/api/bookings')->assertOk()->json();
-        $displacedBookingResponse = collect($bookingResponse)->firstWhere(
-            'id',
-            $existingBooking->booking_id,
-        );
-        $this->assertNotEmpty($displacedBookingResponse['displaced_at']);
-        $this->assertDatabaseHas('notifications', [
-            'booking_id' => $existingBooking->booking_id,
-            'type' => 'BOOKING_DISPLACED_BY_PRIORITY',
-        ]);
+        $this->assertDatabaseCount('booking_request', 1);
     }
 
     public function test_lower_tier_conflict_returns_409_without_creating_a_booking(): void
@@ -2341,6 +2343,150 @@ class BookingConflictDetectionTest extends TestCase
             '12:30',
             '13:30'
         ))->assertCreated();
+    }
+
+    public function test_decision_window_higher_tier_request_wins_and_loser_gets_suggestions(): void
+    {
+        DB::table('system_settings')
+            ->where('key', 'booking_decision_window_seconds')
+            ->update(['value' => '30', 'updated_at' => now()]);
+
+        $lowerPayload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '10:00');
+        $lowerPayload['priority_category_id'] = 5;
+        $lower = $this->postJson('/api/bookings', $lowerPayload)->assertStatus(202)->json();
+
+        $higherPayload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '10:00');
+        $higherPayload['priority_category_id'] = 8;
+        $higher = $this->postJson('/api/bookings', $higherPayload)->assertStatus(202)->json();
+
+        Carbon::setTestNow(now()->addSeconds(31));
+        app(BookingDecisionService::class)->resolveDueGroups();
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $higher['booking_id'],
+            'status' => 'confirmed',
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $lower['booking_id'],
+            'status' => 'cancelled',
+            'priority_decision' => 'lost_slot',
+            'cancellation_reason' => 'Lost to a higher-tier request in the same decision window.',
+        ]);
+    }
+
+    public function test_decision_window_equal_tiers_keep_the_earlier_request(): void
+    {
+        DB::table('system_settings')
+            ->where('key', 'booking_decision_window_seconds')
+            ->update(['value' => '30', 'updated_at' => now()]);
+
+        $firstPayload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '10:00');
+        $firstPayload['priority_category_id'] = 5;
+        $first = $this->postJson('/api/bookings', $firstPayload)->assertStatus(202)->json();
+
+        $secondPayload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '10:00');
+        $secondPayload['priority_category_id'] = 5;
+        $second = $this->postJson('/api/bookings', $secondPayload)->assertStatus(202)->json();
+
+        Carbon::setTestNow(now()->addSeconds(31));
+        app(BookingDecisionService::class)->resolveDueGroups();
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $first['booking_id'],
+            'status' => 'confirmed',
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $second['booking_id'],
+            'status' => 'cancelled',
+            'priority_decision' => 'lost_slot',
+        ]);
+    }
+
+    public function test_request_after_decision_window_resolution_conflicts_with_confirmed_booking(): void
+    {
+        DB::table('system_settings')
+            ->where('key', 'booking_decision_window_seconds')
+            ->update(['value' => '30', 'updated_at' => now()]);
+
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '10:00');
+        $booking = $this->postJson('/api/bookings', $payload)->assertStatus(202)->json();
+
+        Carbon::setTestNow(now()->addSeconds(31));
+        app(BookingDecisionService::class)->resolveDueGroups();
+
+        $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '10:00'
+        ))->assertConflict()->assertJsonPath('conflict', true);
+
+        $this->assertDatabaseHas('booking_request', [
+            'booking_id' => $booking['booking_id'],
+            'status' => 'confirmed',
+        ]);
+    }
+
+    public function test_non_overlapping_decision_window_requests_are_all_confirmed(): void
+    {
+        DB::table('system_settings')
+            ->where('key', 'booking_decision_window_seconds')
+            ->update(['value' => '30', 'updated_at' => now()]);
+
+        $first = $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00'
+        ))->assertStatus(202)->json();
+        $second = $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '10:00',
+            '11:00'
+        ))->assertStatus(202)->json();
+
+        Carbon::setTestNow(now()->addSeconds(31));
+        app(BookingDecisionService::class)->resolveDueGroups();
+
+        $this->assertDatabaseHas('booking_request', ['booking_id' => $first['booking_id'], 'status' => 'confirmed']);
+        $this->assertDatabaseHas('booking_request', ['booking_id' => $second['booking_id'], 'status' => 'confirmed']);
+    }
+
+    public function test_zero_window_confirms_instantly(): void
+    {
+        DB::table('system_settings')
+            ->where('key', 'booking_decision_window_seconds')
+            ->update(['value' => '0', 'updated_at' => now()]);
+
+        $this->postJson('/api/bookings', $this->bookingPayload(
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '09:00'
+        ))->assertCreated()->assertJsonPath('status', 'confirmed');
+    }
+
+    public function test_racing_requests_resolve_once(): void
+    {
+        DB::table('system_settings')
+            ->where('key', 'booking_decision_window_seconds')
+            ->update(['value' => '30', 'updated_at' => now()]);
+
+        $firstPayload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '10:00');
+        $firstPayload['priority_category_id'] = 5;
+        $first = $this->postJson('/api/bookings', $firstPayload)->assertStatus(202)->json();
+        $secondPayload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '10:00');
+        $secondPayload['priority_category_id'] = 5;
+        $second = $this->postJson('/api/bookings', $secondPayload)->assertStatus(202)->json();
+
+        Carbon::setTestNow(now()->addSeconds(31));
+        $decisionService = app(BookingDecisionService::class);
+        $decisionService->resolveDueGroups();
+        $decisionService->resolveDueGroups();
+
+        $this->assertDatabaseHas('booking_request', ['booking_id' => $first['booking_id'], 'status' => 'confirmed']);
+        $this->assertDatabaseHas('booking_request', ['booking_id' => $second['booking_id'], 'status' => 'cancelled']);
     }
 
     private function vehicleFallbackId(): int

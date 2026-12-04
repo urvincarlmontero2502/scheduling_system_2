@@ -177,9 +177,9 @@ export default function Overview() {
   const handleBookingSubmit = (payload) => {
     return api
       .createBooking(payload)
-      .then(() => {
-        setSelectedResource(null);
-        return { success: true };
+      .then((response) => {
+        window.dispatchEvent(new Event("bookingUpdated"));
+        return response;
       })
       .catch((err) => {
         const status = err?.response?.status;

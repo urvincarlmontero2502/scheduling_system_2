@@ -39,6 +39,10 @@ export const updateBookingReminderSettings = (daysBefore, smsEnabled) =>
     days_before: daysBefore,
     sms_enabled: smsEnabled,
   });
+export const fetchBookingDecisionWindow = () =>
+  client.get("/admin/settings/booking-decision-window");
+export const updateBookingDecisionWindow = (seconds) =>
+  client.put("/admin/settings/booking-decision-window", { seconds });
 export const fetchActivityLogs = (params = {}) =>
   client.get("/admin/activity-logs", { params });
 export const fetchBookingRemovalRequest = (bookingId) =>
@@ -229,6 +233,7 @@ export const checkAvailability = (params) =>
   client.get("/bookings/availability", { params });
 export const updateBookingStatus = (id, status, extra = {}) =>
   client.patch(`/bookings/${id}/status`, { status, ...extra });
+export const fetchBookingStatus = (id) => client.get(`/bookings/${id}/status`);
 
 // Invalidate booking cache after mutation
 export const invalidateBookingsCache = () =>
