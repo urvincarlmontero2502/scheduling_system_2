@@ -27,11 +27,13 @@ class PriorityEventPlannerTest extends TestCase
         Schema::disableForeignKeyConstraints();
         foreach ([
             'booking_vehicles',
+            'booking_facilities',
             'resource_blocked_periods',
             'activity_logs',
             'notifications',
             'system_settings',
             'priority_event_batches',
+            'special_event_templates',
             'booking_request',
             'resources',
             'users',
@@ -1086,6 +1088,19 @@ class PriorityEventPlannerTest extends TestCase
             $table->unsignedInteger('buffer_minutes')->default(30);
             $table->json('operating_hours')->nullable();
             $table->timestamp('deleted_at')->nullable();
+        });
+
+        Schema::create('special_event_templates', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->unsignedSmallInteger('start_year');
+            $table->unsignedTinyInteger('start_month');
+            $table->unsignedTinyInteger('start_day');
+            $table->unsignedTinyInteger('end_month');
+            $table->unsignedTinyInteger('end_day');
+            $table->json('resource_ids');
+            $table->timestamps();
+            $table->softDeletes();
         });
 
         Schema::create('booking_request', function (Blueprint $table) {
