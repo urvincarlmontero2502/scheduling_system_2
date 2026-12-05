@@ -8,6 +8,7 @@ use App\Mail\BookingRejected;
 use App\Models\BookingRequest;
 use App\Models\Resource;
 use App\Models\ResourceBlockedPeriod;
+use App\Models\SpecialEventTemplate;
 use App\Models\User;
 use App\Services\BookingDecisionService;
 use App\Services\BookingPriorityService;
@@ -2046,6 +2047,10 @@ class BookingConflictDetectionTest extends TestCase
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+        app(SpecialEventReservationSeeder::class)->syncTemplate(
+            SpecialEventTemplate::findOrFail(1),
+            userId: (int) $this->user->user_id,
+        );
         $admin = $this->createAdmin();
         Sanctum::actingAs($admin);
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '09:00');
@@ -2102,6 +2107,14 @@ class BookingConflictDetectionTest extends TestCase
             'new_resource_id' => $alternateResource->resource_id,
             'new_date' => '2026-12-02',
         ]);
+        $this->assertDatabaseHas('special_event_templates', [
+            'id' => 1,
+            'start_year' => 2026,
+            'start_month' => 12,
+            'start_day' => 2,
+            'end_month' => 12,
+            'end_day' => 2,
+        ]);
         $this->assertDatabaseHas('notifications', [
             'booking_id' => $specialEvent->booking_id,
             'user_id' => $this->user->user_id,
@@ -2130,6 +2143,41 @@ class BookingConflictDetectionTest extends TestCase
         $this->assertDatabaseMissing('booking_request', [
             'resource_id' => $this->resource->resource_id,
             'start_date' => '2026-11-02',
+            'is_special_event' => true,
+        ]);
+        $this->assertDatabaseMissing('booking_request', [
+            'resource_id' => $this->resource->resource_id,
+            'start_date' => '2027-11-02',
+            'is_special_event' => true,
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'resource_id' => $alternateResource->resource_id,
+            'start_date' => '2027-12-02',
+            'special_event_template_id' => 1,
+            'is_special_event' => true,
+        ]);
+
+        $this->postJson("/api/admin/priority-events/{$batchId}/undo")
+            ->assertOk()
+            ->assertJsonPath('undone', true)
+            ->assertJsonPath('status', 'undone');
+        $this->assertDatabaseHas('special_event_templates', [
+            'id' => 1,
+            'start_year' => 2026,
+            'start_month' => 11,
+            'start_day' => 2,
+            'end_month' => 11,
+            'end_day' => 2,
+        ]);
+        $this->assertDatabaseHas('booking_request', [
+            'resource_id' => $this->resource->resource_id,
+            'start_date' => '2027-11-02',
+            'special_event_template_id' => 1,
+            'is_special_event' => true,
+        ]);
+        $this->assertDatabaseMissing('booking_request', [
+            'resource_id' => $alternateResource->resource_id,
+            'start_date' => '2027-12-02',
             'is_special_event' => true,
         ]);
     }
@@ -2474,6 +2522,14 @@ class BookingConflictDetectionTest extends TestCase
             'new_date' => '2026-12-03',
         ]);
         $this->assertDatabaseCount('special_event_moves', 1);
+        $this->assertDatabaseHas('special_event_templates', [
+            'id' => 1,
+            'start_year' => 2026,
+            'start_month' => 11,
+            'start_day' => 2,
+            'end_month' => 11,
+            'end_day' => 4,
+        ]);
         app(SpecialEventReservationSeeder::class)->run();
         $this->assertSame(
             ['2026-11-02', '2026-11-04'],
