@@ -93,6 +93,8 @@ export default function FacilityBookingModal({
   onOverrideApplied,
   selectedFacility,
   availableFacilities = [],
+  availableVehicles = [],
+  onAddVehicle,
 }) {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === "admin";
@@ -131,6 +133,8 @@ export default function FacilityBookingModal({
   const [selectedFacilities, setSelectedFacilities] = useState([]);
   const [showFacilityPicker, setShowFacilityPicker] = useState(false);
   const [facilityToAdd, setFacilityToAdd] = useState("");
+  const [showVehiclePicker, setShowVehiclePicker] = useState(false);
+  const [vehicleToAdd, setVehicleToAdd] = useState("");
   const [specialEventOverrideReason, setSpecialEventOverrideReason] = useState("");
   const [reallocationPlan, setReallocationPlan] = useState(null);
   const [reallocationChoices, setReallocationChoices] = useState({});
@@ -154,6 +158,8 @@ export default function FacilityBookingModal({
     setSuggestedSlots([]);
     setSubmitAlternatives([]);
     setSubmitRecommendations([]);
+    setShowVehiclePicker(false);
+    setVehicleToAdd("");
     setSpecialEventOverrideReason("");
     setReallocationPlan(null);
     setReallocationChoices({});
@@ -527,6 +533,16 @@ export default function FacilityBookingModal({
       !hasAttendeeCapacityConflict(facility)
     );
   });
+  const vehiclesForAddition = availableVehicles
+    .filter(
+      (vehicle) =>
+        (vehicle.resource_id || vehicle.id) != null &&
+        vehicle.type?.toLowerCase() === "vehicle" &&
+        String(vehicle.status || "").toLowerCase() !== "maintenance",
+    )
+    .sort((left, right) =>
+      String(left.name || "").localeCompare(String(right.name || "")),
+    );
   const alternativeFacilities =
     conflict || submitAlternatives.length > 0
       ? findAvailableAlternativeResources({
@@ -1002,6 +1018,29 @@ export default function FacilityBookingModal({
     setShowFacilityPicker(false);
   };
 
+  const handleAddVehicle = (id) => {
+    const vehicle = vehiclesForAddition.find(
+      (item) => String(item.resource_id || item.id) === String(id),
+    );
+    if (!vehicle) return;
+
+    setVehicleToAdd("");
+    setShowVehiclePicker(false);
+    onAddVehicle?.(vehicle, {
+      start_date: formData.start_date,
+      end_date: formData.end_date,
+      start_time: formData.start_time,
+      end_time: formData.end_time,
+      activity_title: formData.activity_title,
+      first_name: formData.first_name,
+      middle_name: formData.middle_name,
+      last_name: formData.last_name,
+      cell_number: formData.cell_number,
+      email: formData.email,
+      address: formData.address,
+    });
+  };
+
   const handleRemoveFacility = (id) => {
     setSelectedFacilities((current) =>
       current.filter(
@@ -1223,22 +1262,39 @@ export default function FacilityBookingModal({
                     );
                   })}
                 </ul>
-                <button
-                  type="button"
-                  disabled={
-                    !formData.start_date ||
-                    !formData.end_date ||
-                    !formData.start_time ||
-                    !formData.end_time ||
-                    !dailyEstimate ||
-                    availableFacilitiesForSelection.length === 0
-                  }
-                  onClick={() => setShowFacilityPicker((visible) => !visible)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-brand/30 bg-white px-3 py-2 text-[11.5px] font-semibold text-brand transition hover:border-brand hover:bg-brand/5 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Plus size={14} />
-                  Add Facility
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      !formData.start_date ||
+                      !formData.end_date ||
+                      !formData.start_time ||
+                      !formData.end_time ||
+                      !dailyEstimate ||
+                      availableFacilitiesForSelection.length === 0
+                    }
+                    onClick={() => setShowFacilityPicker((visible) => !visible)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-brand/30 bg-white px-3 py-2 text-[11.5px] font-semibold text-brand transition hover:border-brand hover:bg-brand/5 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Plus size={14} />
+                    Add Facility
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      !formData.start_date ||
+                      !formData.end_date ||
+                      !formData.start_time ||
+                      !formData.end_time ||
+                      vehiclesForAddition.length === 0
+                    }
+                    onClick={() => setShowVehiclePicker((visible) => !visible)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-brand/30 bg-white px-3 py-2 text-[11.5px] font-semibold text-brand transition hover:border-brand hover:bg-brand/5 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Plus size={14} />
+                    Add Vehicle
+                  </button>
+                </div>
                 {showFacilityPicker && (
                   <select
                     autoFocus
@@ -1254,6 +1310,25 @@ export default function FacilityBookingModal({
                         value={facility.resource_id || facility.id}
                       >
                         {facility.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {showVehiclePicker && (
+                  <select
+                    autoFocus
+                    value={vehicleToAdd}
+                    onChange={(event) => handleAddVehicle(event.target.value)}
+                    className="w-full rounded-md border border-line bg-white px-2.5 py-2 text-[11.5px] outline-none focus:border-brand"
+                    aria-label="Select a vehicle to book"
+                  >
+                    <option value="">Select a vehicle</option>
+                    {vehiclesForAddition.map((vehicle) => (
+                      <option
+                        key={vehicle.resource_id || vehicle.id}
+                        value={vehicle.resource_id || vehicle.id}
+                      >
+                        {vehicle.name}
                       </option>
                     ))}
                   </select>

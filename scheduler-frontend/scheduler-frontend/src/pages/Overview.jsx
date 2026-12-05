@@ -85,6 +85,8 @@ export default function Overview() {
   const stats = statsRecords[0] || {};
 
   const [selectedResource, setSelectedResource] = useState(null);
+  const [facilityVehicle, setFacilityVehicle] = useState(null);
+  const [facilityVehiclePrefill, setFacilityVehiclePrefill] = useState(null);
   const [specialEventOverrideResult, setSpecialEventOverrideResult] =
     useState(null);
   // URL-synchronized sub-tab state
@@ -153,7 +155,39 @@ export default function Overview() {
   }, [refetchStats]);
 
   const handleOpenBooking = (resource) => {
+    setFacilityVehicle(null);
+    setFacilityVehiclePrefill(null);
     setSelectedResource(resource);
+  };
+
+  const handleAddVehicleToFacility = (vehicle, formValues) => {
+    setFacilityVehicle(vehicle);
+    setFacilityVehiclePrefill(formValues);
+  };
+
+  const handleCloseFacilityBooking = () => {
+    setSelectedResource(null);
+    setFacilityVehicle(null);
+    setFacilityVehiclePrefill(null);
+  };
+
+  const handleCloseVehicleBooking = () => {
+    if (resourceType === "facility" && facilityVehicle) {
+      setFacilityVehicle(null);
+      setFacilityVehiclePrefill(null);
+      return;
+    }
+
+    setSelectedResource(null);
+  };
+
+  const handleSelectVehicle = (vehicle) => {
+    if (facilityVehicle) {
+      setFacilityVehicle(vehicle);
+      return;
+    }
+
+    setSelectedResource(vehicle);
   };
 
   const handleVehicleFilterOptionKeyDown = (event, index) => {
@@ -837,27 +871,36 @@ export default function Overview() {
 
       <FacilityBookingModal
         isOpen={!!selectedResource && resourceType === "facility"}
-        onClose={() => setSelectedResource(null)}
+        onClose={handleCloseFacilityBooking}
         onSubmit={handleBookingSubmit}
         onOverrideApplied={setSpecialEventOverrideResult}
         selectedFacility={selectedResource}
         availableFacilities={resources.filter(
           (resource) => resource.type?.toLowerCase() === "facility",
         )}
+        availableVehicles={resources.filter(
+          (resource) => resource.type?.toLowerCase() === "vehicle",
+        )}
+        onAddVehicle={handleAddVehicleToFacility}
         onSelectFacility={setSelectedResource}
         isDirectUse={isSuperAdmin}
       />
 
       <VehicleBookingModal
-        isOpen={!!selectedResource && resourceType === "vehicle"}
-        onClose={() => setSelectedResource(null)}
+        isOpen={
+          !!selectedResource &&
+          (resourceType === "vehicle" ||
+            (resourceType === "facility" && !!facilityVehicle))
+        }
+        onClose={handleCloseVehicleBooking}
         onSubmit={handleBookingSubmit}
         onOverrideApplied={setSpecialEventOverrideResult}
-        selectedVehicle={selectedResource}
-        onSelectVehicle={setSelectedResource}
+        selectedVehicle={facilityVehicle || selectedResource}
+        onSelectVehicle={handleSelectVehicle}
         availableVehicles={resources.filter(
           (resource) => resource.type?.toLowerCase() === "vehicle",
         )}
+        initialValues={facilityVehicle ? facilityVehiclePrefill : null}
         isDirectUse={isSuperAdmin}
       />
       <SpecialEventOverrideResult
