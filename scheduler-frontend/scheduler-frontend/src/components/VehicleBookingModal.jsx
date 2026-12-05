@@ -176,15 +176,16 @@ export default function VehicleBookingModal({
       });
       handleModalClose();
       return;
-    } else {
-      setDecisionMessage(
-        booking.status === "cancelled"
-          ? booking.cancellation_reason || "The booking could not be confirmed."
-          : "Booking confirmed.",
-      );
     }
+    if ((booking.status || "confirmed") === "confirmed") {
+      handleModalClose();
+      return;
+    }
+    setDecisionMessage(
+      booking.cancellation_reason || "The booking could not be confirmed.",
+    );
     setPendingBookingId(null);
-    setDecisionStatus(booking.status || "confirmed");
+    setDecisionStatus(booking.status);
   };
 
   useEffect(() => {
@@ -199,6 +200,10 @@ export default function VehicleBookingModal({
         if (!active) return;
         if (data.status === "processing") {
           setDecisionMessage("Checking availability...");
+          return;
+        }
+        if (data.status === "confirmed") {
+          handleModalClose();
           return;
         }
         setPendingBookingId(null);
