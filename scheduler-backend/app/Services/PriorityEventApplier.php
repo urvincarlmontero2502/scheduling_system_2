@@ -810,10 +810,17 @@ class PriorityEventApplier
             $diagnostics['booking_id'] = (int) $newBooking->booking_id;
 
             $diagnostics['step'] = 'attach_booking_resources';
+            $vehicleDurations = collect($input['vehicle_durations'] ?? [])
+                ->mapWithKeys(fn (array $duration): array => [
+                    (int) $duration['resource_id'] => (int) $duration['duration_minutes'],
+                ]);
             $vehicleRates = $selectedResources
                 ->filter(fn (Resource $selectedResource): bool => strtolower($selectedResource->type) === 'vehicle')
                 ->mapWithKeys(fn (Resource $vehicle): array => [
-                    $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
+                    $vehicle->resource_id => [
+                        'price_per_hour' => $vehicle->price_per_hour,
+                        'duration_minutes' => $vehicleDurations->get((int) $vehicle->resource_id),
+                    ],
                 ])
                 ->all();
             $facilityRates = $selectedResources
@@ -1655,6 +1662,7 @@ class PriorityEventApplier
         foreach ($vehicleIds as $index => $resourceId) {
             $vehicleRates[$resourceId] = [
                 'price_per_hour' => $originalVehicles->get($index)?->pivot?->price_per_hour,
+                'duration_minutes' => $originalVehicles->get($index)?->pivot?->duration_minutes,
             ];
         }
         $facilityRates = [];

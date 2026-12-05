@@ -487,6 +487,12 @@ export default function FacilityBookingModal({
     formData.end_time,
     true,
   );
+  const bookingDurationMinutes =
+    Number.isFinite(requestedStart) &&
+    Number.isFinite(requestedEnd) &&
+    requestedEnd > requestedStart
+      ? Math.ceil(requestedEnd - requestedStart)
+      : null;
   const findResourceConflict = (resource) => {
     if (!formData.start_date || !formData.end_date) return null;
     const resourceId = resource.resource_id || resource.id;
@@ -1021,7 +1027,13 @@ export default function FacilityBookingModal({
     (!selectedVehicles.length || formData.destination.trim()) &&
     (!isSuperAdmin || specialEventOverrideReason.trim()) &&
     !capacityConflictFacility &&
-    !conflictVehicle;
+    !conflictVehicle &&
+    !selectedVehicles.some(
+      (vehicle) =>
+        !Number.isInteger(vehicle.duration_minutes) ||
+        vehicle.duration_minutes < 1 ||
+        vehicle.duration_minutes > (bookingDurationMinutes ?? 0),
+    );
 
   const handleAddFacility = (id) => {
     const facility = availableFacilitiesForSelection.find(
@@ -1040,9 +1052,50 @@ export default function FacilityBookingModal({
     );
     if (!vehicle) return;
 
-    setSelectedVehicles((current) => [...current, vehicle]);
+    const durationMinutes = bookingDurationMinutes ?? 60;
+    const durationUnit = durationMinutes % 60 === 0 ? "hours" : "minutes";
+    setSelectedVehicles((current) => [
+      ...current,
+      {
+        ...vehicle,
+        duration_minutes: durationMinutes,
+        duration_value:
+          durationUnit === "hours" ? durationMinutes / 60 : durationMinutes,
+        duration_unit: durationUnit,
+      },
+    ]);
     setVehicleToAdd("");
     setShowVehiclePicker(false);
+  };
+
+  const updateVehicleDuration = (id, value, unit) => {
+    setSelectedVehicles((current) =>
+      current.map((vehicle) => {
+        if (String(vehicle.resource_id || vehicle.id) !== String(id)) {
+          return vehicle;
+        }
+
+        const durationUnit = unit || vehicle.duration_unit;
+        const durationValue =
+          unit && unit !== vehicle.duration_unit
+            ? vehicle.duration_minutes /
+              (durationUnit === "hours" ? 60 : 1)
+            : Number(value);
+        const isValidDuration =
+          Number.isFinite(durationValue) &&
+          durationValue > 0 &&
+          Number.isInteger(durationValue * (durationUnit === "hours" ? 60 : 1));
+
+        return {
+          ...vehicle,
+          duration_value: isValidDuration ? durationValue : "",
+          duration_unit: durationUnit,
+          duration_minutes: isValidDuration
+            ? durationValue * (durationUnit === "hours" ? 60 : 1)
+            : null,
+        };
+      }),
+    );
   };
 
   const handleRemoveFacility = (id) => {
@@ -1087,6 +1140,10 @@ export default function FacilityBookingModal({
     const fields = {
       resource_id: selectedFacility.resource_id || selectedFacility.id,
       resource_ids: selectedResourceIds,
+      vehicle_durations: selectedVehicles.map((vehicle) => ({
+        resource_id: vehicle.resource_id || vehicle.id,
+        duration_minutes: vehicle.duration_minutes,
+      })),
       priority_category_id: formData.priority_category_id,
       activity_title: formData.activity_title.trim(),
       start_date: formatLocalDate(formData.start_date),
@@ -1356,26 +1413,87 @@ export default function FacilityBookingModal({
                       return (
                         <div
                           key={vehicleId}
-                          className="flex items-center justify-between gap-2 rounded-md border border-line bg-white px-2.5 py-2 text-[12px]"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-white px-2.5 py-2 text-[12px]"
                         >
-                          <span className="min-w-0 truncate font-medium text-ink">
+                          <span className="min-w-0 flex-1 truncate font-medium text-ink">
                             {vehicle.name}
                             <span className="ml-1.5 text-[10px] font-normal text-steel">
                               {formatResourcePrice(vehicle.price_per_hour)} / hour
+                              {Number.isInteger(vehicle.duration_minutes) &&
+                                vehicle.price_per_hour != null &&
+                                Number.isFinite(Number(vehicle.price_per_hour)) && (
+                                  <span className="ml-1">
+                                    · Est.{" "}
+                                    {formatResourcePrice(
+                                      Math.ceil(vehicle.duration_minutes / 60) *
+                                        Number(vehicle.price_per_hour),
+                                    )}
+                                  </span>
+                                )}
                             </span>
                           </span>
-                          <button
-                            type="button"
-                            aria-label={`Remove ${vehicle.name}`}
-                            onClick={() => handleRemoveVehicle(vehicleId)}
-                            className="flex shrink-0 items-center gap-1 text-[11px] text-rose-600 hover:text-rose-800"
-                          >
-                            <Trash2 size={12} />
-                            Remove
-                          </button>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              aria-label={`Remove ${vehicle.name}`}
+                              onClick={() => handleRemoveVehicle(vehicleId)}
+                              className="flex items-center gap-1 text-[11px] text-rose-600 hover:text-rose-800"
+                            >
+                              <Trash2 size={12} />
+                              Remove
+                            </button>
+                            <label className="flex items-center gap-1 text-[10px] text-steel">
+                              <span className="sr-only">
+                                Rental duration for {vehicle.name}
+                              </span>
+                              <input
+                                aria-label={`Rental duration for ${vehicle.name}`}
+                                type="number"
+                                min="1"
+                                max={vehicle.duration_unit === "hours"
+                                  ? (bookingDurationMinutes ?? 0) / 60
+                                  : bookingDurationMinutes ?? undefined}
+                                step={vehicle.duration_unit === "hours" ? "0.25" : "1"}
+                                value={vehicle.duration_value}
+                                onChange={(event) =>
+                                  updateVehicleDuration(
+                                    vehicleId,
+                                    event.target.value,
+                                  )
+                                }
+                                className="w-12 rounded border border-line px-1.5 py-1 text-center text-[11px] text-ink"
+                              />
+                              <select
+                                aria-label={`Rental duration unit for ${vehicle.name}`}
+                                value={vehicle.duration_unit}
+                                onChange={(event) =>
+                                  updateVehicleDuration(
+                                    vehicleId,
+                                    vehicle.duration_value,
+                                    event.target.value,
+                                  )
+                                }
+                                className="rounded border border-line bg-white px-1 py-1 text-[11px] text-ink"
+                              >
+                                <option value="minutes">min</option>
+                                <option value="hours">hours</option>
+                              </select>
+                            </label>
+                          </div>
                         </div>
                       );
                     })}
+                    {selectedVehicles.some(
+                      (vehicle) =>
+                        !Number.isInteger(vehicle.duration_minutes) ||
+                        vehicle.duration_minutes < 1 ||
+                        vehicle.duration_minutes >
+                          (bookingDurationMinutes ?? 0),
+                    ) && (
+                      <p className="text-[10.5px] text-rose-600">
+                        Rental duration must be at least one minute and cannot exceed the selected booking time.
+                      </p>
+                    )}
                     {conflictVehicle && (
                       <p className="text-[10.5px] text-rose-600">
                         {conflictVehicle.name} is unavailable for the selected schedule.

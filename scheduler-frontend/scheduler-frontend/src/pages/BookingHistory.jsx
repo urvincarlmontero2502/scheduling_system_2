@@ -29,6 +29,7 @@ import {
 import { isSpecialEvent } from "../utils/specialEvents";
 import {
   calculateBookingHourlyEstimate,
+  calculateVehicleBookingEstimate,
   calculateFacilityBookingEstimate,
   formatRentalDuration,
   formatResourcePrice,
@@ -298,8 +299,8 @@ export default function BookingHistory() {
               return {
                 vehicle,
                 rate,
-                estimate: calculateBookingHourlyEstimate({
-                  ...selectedBooking,
+                estimate: calculateVehicleBookingEstimate(selectedBooking, {
+                  ...vehicle,
                   price_per_hour: rate,
                 }),
               };
@@ -1118,11 +1119,9 @@ export default function BookingHistory() {
                         <strong>{vehicle.name}:</strong>{" "}
                         {estimate?.total == null
                           ? "Rate to be assessed"
-                          : `${formatResourcePrice(estimate.total)} (${formatResourcePrice(rate)} / hour)`}
+                          : `${formatResourcePrice(estimate.total)} (${formatResourcePrice(rate)} / hour; ${formatRentalDuration(estimate.durationMinutes)})`}
                       </p>
                     ))}
-                    <p><strong>Duration:</strong> {formatRentalDuration(selectedHourlyEstimate.durationMinutes)}</p>
-                    <p><strong>Billable hours:</strong> {selectedHourlyEstimate.billableHours} (partial hours round up)</p>
                     <p className="mt-1 flex items-center justify-between border-t border-blue-100 pt-2">
                       <strong>Estimated total</strong>
                       <strong>

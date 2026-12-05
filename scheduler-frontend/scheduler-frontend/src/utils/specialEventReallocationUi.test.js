@@ -23,6 +23,7 @@ test("serializes booking fields and selected relocation candidates for Laravel",
   const payload = createBookingFormData({
     resource_id: 3,
     resource_ids: [3, 4],
+    vehicle_durations: [{ resource_id: 4, duration_minutes: 90 }],
     purpose: "",
   });
   appendSpecialEventRelocations(
@@ -44,6 +45,8 @@ test("serializes booking fields and selected relocation candidates for Laravel",
     ["resource_id", "3"],
     ["resource_ids[0]", "3"],
     ["resource_ids[1]", "4"],
+    ["vehicle_durations[0][resource_id]", "4"],
+    ["vehicle_durations[0][duration_minutes]", "90"],
     ["special_event_relocation_month", "2027-08"],
     ["special_event_relocations[0][booking_id]", "9"],
     ["special_event_relocations[0][resource_ids][0]", "7"],

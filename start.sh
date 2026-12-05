@@ -40,6 +40,7 @@ php artisan migrate --force || echo "Migrations completed (some may have already
 # Ensure multi-resource booking queries have their facility pivot table even if
 # a legacy migration stopped the batch above.
 php artisan migrate --path=database/migrations/2026_12_05_021758_create_booking_facilities_table.php --force
+php artisan migrate --path=database/migrations/2026_12_05_120000_add_duration_minutes_to_booking_vehicles_table.php --force
 
 # These schema changes depend on the core users and booking tables existing.
 php artisan migrate --path=database/migrations/2026_11_18_000004_add_soft_deletes_to_users_table.php --force

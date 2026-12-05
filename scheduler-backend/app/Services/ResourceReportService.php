@@ -127,6 +127,8 @@ class ResourceReportService
             : null;
 
         if ($type === 'vehicle') {
+            $durationMinutes = (int) ($resource->pivot?->duration_minutes ?? $durationMinutes);
+            $usageMinutes = $durationMinutes;
             $rate = $resource->pivot?->price_per_hour
                 ?? ((int) $resource->resource_id === (int) $booking->resource_id
                     ? $booking->price_per_hour
