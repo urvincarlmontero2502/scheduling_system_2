@@ -1237,7 +1237,7 @@ export default function FacilityBookingModal({
                   className="inline-flex items-center gap-1.5 rounded-md border border-brand/30 bg-white px-3 py-2 text-[11.5px] font-semibold text-brand transition hover:border-brand hover:bg-brand/5 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Plus size={14} />
-                  Add Resources
+                  Add Facility
                 </button>
                 {showFacilityPicker && (
                   <select
