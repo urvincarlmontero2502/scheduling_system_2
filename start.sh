@@ -37,6 +37,10 @@ php artisan migrate --path=database/migrations/2026_12_05_000001_add_booking_dec
 # prevents the rest of the batch from completing.
 php artisan migrate --force || echo "Migrations completed (some may have already run)"
 
+# Ensure multi-resource booking queries have their facility pivot table even if
+# a legacy migration stopped the batch above.
+php artisan migrate --path=database/migrations/2026_12_05_021758_create_booking_facilities_table.php --force
+
 # These schema changes depend on the core users and booking tables existing.
 php artisan migrate --path=database/migrations/2026_11_18_000004_add_soft_deletes_to_users_table.php --force
 php artisan migrate --path=database/migrations/2026_11_18_000005_create_special_event_templates_table.php --force
