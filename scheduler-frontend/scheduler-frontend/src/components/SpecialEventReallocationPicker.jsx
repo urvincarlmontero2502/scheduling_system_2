@@ -4,6 +4,7 @@ import {
   formatSpecialEventCandidate,
   formatSpecialEventDate,
   formatSpecialEventTime,
+  groupSpecialEventCandidates,
 } from "../utils/specialEventReallocationUi.js";
 
 export { canConfirmSpecialEventReallocation };
@@ -25,6 +26,7 @@ export default function SpecialEventReallocationPicker({
   selections,
   onSelect,
   resources = [],
+  overrideReason = "",
   relocationMonth,
   onMonthChange,
   onConfirm,
@@ -37,6 +39,7 @@ export default function SpecialEventReallocationPicker({
     plan,
     selections,
     resources,
+    overrideReason,
   );
   const title =
     events.length === 1
@@ -82,6 +85,10 @@ export default function SpecialEventReallocationPicker({
               disabled={submitting}
               className="mt-1 block w-full rounded-md border border-line px-3 py-2 text-sm outline-none focus:border-brand"
             />
+            <span className="mt-1 block font-normal text-steel">
+              Select the event's month to see alternative dates at the same
+              time, or choose another future month.
+            </span>
           </label>
 
           {notice && (
@@ -127,8 +134,8 @@ export default function SpecialEventReallocationPicker({
                   </p>
                   {event.spans_multiple_days && (
                     <p className="mt-1 text-xs font-medium text-amber-800">
-                      This event spans several days. Only the affected days
-                      move together.
+                      This event spans several days. The entire span will move
+                      together.
                     </p>
                   )}
                   {candidates.length === 0 ? (
@@ -136,66 +143,84 @@ export default function SpecialEventReallocationPicker({
                       No candidates are available this month. Choose another
                       month.
                     </p>
-                  ) : (
-                    <div className="mt-3 space-y-2">
-                      {candidates.map((candidate, index) => {
-                        const conflict = findSpecialEventRelocationConflict(
-                          candidate,
-                          bookingId,
-                          events,
-                          selections,
-                          resources,
-                        );
-                        const selected =
-                          selections[bookingId] === candidate ||
-                          JSON.stringify(selections[bookingId]) ===
-                            JSON.stringify(candidate);
-                        const radioId = `relocation-${bookingId}-${index}`;
+                  ) : null}
+                  <div className="mt-3 space-y-4">
+                    {groupSpecialEventCandidates(candidates).map((group) => (
+                      <section key={group.key}>
+                        <h3 className="text-xs font-semibold text-ink">
+                          {group.label}
+                        </h3>
+                        {group.candidates.length === 0 ? (
+                          <p className="mt-1 text-xs text-steel">
+                            No available suggestions.
+                          </p>
+                        ) : (
+                          <div className="mt-2 space-y-2">
+                            {group.candidates.map((candidate, index) => {
+                              const conflict = findSpecialEventRelocationConflict(
+                                candidate,
+                                bookingId,
+                                events,
+                                selections,
+                                resources,
+                              );
+                              const selected =
+                                selections[bookingId] === candidate ||
+                                JSON.stringify(selections[bookingId]) ===
+                                  JSON.stringify(candidate);
+                              const radioId = `relocation-${bookingId}-${group.key}-${index}`;
 
-                        return (
-                          <label
-                            key={radioId}
-                            htmlFor={radioId}
-                            className={`flex gap-2 rounded-md border p-2 text-xs ${
-                              conflict
-                                ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500"
-                                : "cursor-pointer border-slate-200 text-slate-800 hover:border-brand"
-                            }`}
-                          >
-                            <input
-                              id={radioId}
-                              type="radio"
-                              name={`relocation-${bookingId}`}
-                              checked={selected}
-                              disabled={Boolean(conflict || submitting)}
-                              onChange={() => onSelect(bookingId, candidate)}
-                              className="mt-0.5 accent-blue-700"
-                            />
-                            <span className="font-medium">
-                              {formatSpecialEventCandidate(candidate, event)}
-                              {conflict && (
-                                <span className="mt-0.5 block font-normal text-rose-700">
-                                  This choice overlaps the current selection
-                                  for{" "}
-                                  {conflict.name ||
-                                    `booking #${conflict.booking_id}`}
-                                  .
-                                </span>
-                              )}
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
+                              return (
+                                <label
+                                  key={radioId}
+                                  htmlFor={radioId}
+                                  className={`flex gap-2 rounded-md border p-2 text-xs ${
+                                    conflict
+                                      ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500"
+                                      : "cursor-pointer border-slate-200 text-slate-800 hover:border-brand"
+                                  }`}
+                                >
+                                  <input
+                                    id={radioId}
+                                    type="radio"
+                                    name={`relocation-${bookingId}`}
+                                    checked={selected}
+                                    disabled={Boolean(conflict || submitting)}
+                                    onChange={() => onSelect(bookingId, candidate)}
+                                    className="mt-0.5 accent-blue-700"
+                                  />
+                                  <span className="font-medium">
+                                    {formatSpecialEventCandidate(candidate)}
+                                    {conflict && (
+                                      <span className="mt-0.5 block font-normal text-rose-700">
+                                        This choice overlaps the current selection
+                                        for{" "}
+                                        {conflict.name ||
+                                          `booking #${conflict.booking_id}`}
+                                        .
+                                      </span>
+                                    )}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    ))}
+                  </div>
                 </fieldset>
               );
             })}
           </div>
-
         </div>
 
         <footer className="flex justify-end gap-2 border-t border-gray-200 px-5 py-3">
+          {!String(overrideReason || "").trim() && (
+            <p className="mr-auto self-center text-xs text-rose-700">
+              Enter the required reason in the booking form before confirming.
+            </p>
+          )}
           <button
             type="button"
             onClick={onBack}

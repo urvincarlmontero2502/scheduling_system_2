@@ -208,11 +208,9 @@ class PriorityEventPlanner
         array $movingBookingIds,
         ?string $relocationMonth = null,
     ): array {
-        $affectedSegment = $this->affectedSpecialEventSegment($booking, $newBookingSlot);
-
         return $this->specialEventMoveService->bookingOverrideCandidates(
             $booking,
-            $affectedSegment,
+            $this->bookingSlot($booking),
             $newBookingSlot,
             $movingBookingIds,
             $relocationMonth,
