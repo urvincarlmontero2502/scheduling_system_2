@@ -83,6 +83,7 @@ export default function VehicleBookingModal({
   onOverrideApplied,
   selectedVehicle,
   availableVehicles = [],
+  initialValues,
 }) {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === "admin";
@@ -282,6 +283,16 @@ export default function VehicleBookingModal({
     currentImageIndex,
     Math.max(resourceImages.length - 1, 0),
   );
+
+  useEffect(() => {
+    if (!isOpen || !initialValues) return;
+
+    setFormData((current) => ({
+      ...current,
+      ...initialValues,
+      start_time_changed: false,
+    }));
+  }, [initialValues, isOpen]);
 
   useEffect(() => {
     setCurrentImageIndex(0);

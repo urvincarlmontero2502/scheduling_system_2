@@ -136,6 +136,8 @@ export default function Resources() {
   const [specialEventOverrideResult, setSpecialEventOverrideResult] =
     useState(null);
   const [resourceType, setResourceType] = useState(null);
+  const [facilityVehicle, setFacilityVehicle] = useState(null);
+  const [facilityVehiclePrefill, setFacilityVehiclePrefill] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [blockedPeriods, setBlockedPeriods] = useState([]);
   const [blockedPeriodDraft, setBlockedPeriodDraft] = useState({
@@ -201,8 +203,42 @@ export default function Resources() {
   };
 
   const handleOpenRequestModal = (item) => {
+    setFacilityVehicle(null);
+    setFacilityVehiclePrefill(null);
     setSelectedResource(item);
     setResourceType(item?.type?.toLowerCase() || null);
+  };
+
+  const handleAddVehicleToFacility = (vehicle, formValues) => {
+    setFacilityVehicle(vehicle);
+    setFacilityVehiclePrefill(formValues);
+  };
+
+  const handleCloseFacilityBooking = () => {
+    setSelectedResource(null);
+    setResourceType(null);
+    setFacilityVehicle(null);
+    setFacilityVehiclePrefill(null);
+  };
+
+  const handleCloseVehicleBooking = () => {
+    if (resourceType === "facility" && facilityVehicle) {
+      setFacilityVehicle(null);
+      setFacilityVehiclePrefill(null);
+      return;
+    }
+
+    setSelectedResource(null);
+    setResourceType(null);
+  };
+
+  const handleSelectVehicle = (vehicle) => {
+    if (facilityVehicle) {
+      setFacilityVehicle(vehicle);
+      return;
+    }
+
+    setSelectedResource(vehicle);
   };
 
   const handleDelete = (item) => {
@@ -911,32 +947,36 @@ export default function Resources() {
 
       {/* Vehicle Booking Modal */}
       <VehicleBookingModal
-        isOpen={!!selectedResource && resourceType === "vehicle"}
-        onClose={() => {
-          setSelectedResource(null);
-          setResourceType(null);
-        }}
+        isOpen={
+          !!selectedResource &&
+          (resourceType === "vehicle" ||
+            (resourceType === "facility" && !!facilityVehicle))
+        }
+        onClose={handleCloseVehicleBooking}
         onSubmit={handleBookingSubmit}
         onOverrideApplied={setSpecialEventOverrideResult}
-        selectedVehicle={selectedResource}
+        selectedVehicle={facilityVehicle || selectedResource}
+        onSelectVehicle={handleSelectVehicle}
         availableVehicles={resources.filter(
           (resource) => resource.type?.toLowerCase() === "vehicle",
         )}
+        initialValues={facilityVehicle ? facilityVehiclePrefill : null}
       />
 
       {/* Facility Booking Modal */}
       <FacilityBookingModal
         isOpen={!!selectedResource && resourceType === "facility"}
-        onClose={() => {
-          setSelectedResource(null);
-          setResourceType(null);
-        }}
+        onClose={handleCloseFacilityBooking}
         onSubmit={handleBookingSubmit}
         onOverrideApplied={setSpecialEventOverrideResult}
         selectedFacility={selectedResource}
         availableFacilities={resources.filter(
           (resource) => resource.type?.toLowerCase() === "facility",
         )}
+        availableVehicles={resources.filter(
+          (resource) => resource.type?.toLowerCase() === "vehicle",
+        )}
+        onAddVehicle={handleAddVehicleToFacility}
       />
       <SpecialEventOverrideResult
         result={specialEventOverrideResult}
