@@ -1413,73 +1413,73 @@ export default function FacilityBookingModal({
                       return (
                         <div
                           key={vehicleId}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-white px-2.5 py-2 text-[12px]"
+                          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md border border-line bg-white px-2.5 py-2 text-[12px]"
                         >
-                          <span className="min-w-0 flex-1 truncate font-medium text-ink">
+                          <div className="min-w-0 truncate font-medium text-ink">
                             {vehicle.name}
                             <span className="ml-1.5 text-[10px] font-normal text-steel">
                               {formatResourcePrice(vehicle.price_per_hour)} / hour
-                              {Number.isInteger(vehicle.duration_minutes) &&
-                                vehicle.price_per_hour != null &&
-                                Number.isFinite(Number(vehicle.price_per_hour)) && (
-                                  <span className="ml-1">
-                                    · Est.{" "}
-                                    {formatResourcePrice(
-                                      Math.ceil(vehicle.duration_minutes / 60) *
-                                        Number(vehicle.price_per_hour),
-                                    )}
-                                  </span>
-                                )}
                             </span>
-                          </span>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <button
-                              type="button"
-                              aria-label={`Remove ${vehicle.name}`}
-                              onClick={() => handleRemoveVehicle(vehicleId)}
-                              className="flex items-center gap-1 text-[11px] text-rose-600 hover:text-rose-800"
-                            >
-                              <Trash2 size={12} />
-                              Remove
-                            </button>
-                            <label className="flex items-center gap-1 text-[10px] text-steel">
-                              <span className="sr-only">
-                                Rental duration for {vehicle.name}
-                              </span>
-                              <input
-                                aria-label={`Rental duration for ${vehicle.name}`}
-                                type="number"
-                                min="1"
-                                max={vehicle.duration_unit === "hours"
-                                  ? (bookingDurationMinutes ?? 0) / 60
-                                  : bookingDurationMinutes ?? undefined}
-                                step={vehicle.duration_unit === "hours" ? "0.25" : "1"}
-                                value={vehicle.duration_value}
-                                onChange={(event) =>
-                                  updateVehicleDuration(
-                                    vehicleId,
-                                    event.target.value,
-                                  )
-                                }
-                                className="w-12 rounded border border-line px-1.5 py-1 text-center text-[11px] text-ink"
-                              />
-                              <select
-                                aria-label={`Rental duration unit for ${vehicle.name}`}
-                                value={vehicle.duration_unit}
-                                onChange={(event) =>
-                                  updateVehicleDuration(
-                                    vehicleId,
-                                    vehicle.duration_value,
-                                    event.target.value,
-                                  )
-                                }
-                                className="rounded border border-line bg-white px-1 py-1 text-[11px] text-ink"
-                              >
-                                <option value="minutes">min</option>
-                                <option value="hours">hours</option>
-                              </select>
-                            </label>
                           </div>
+                          <label className="flex items-center justify-self-end gap-1 text-[10px] text-steel">
+                            <span className="sr-only">
+                              Rental duration for {vehicle.name}
+                            </span>
+                            <input
+                              aria-label={`Rental duration for ${vehicle.name}`}
+                              type="number"
+                              min="1"
+                              max={vehicle.duration_unit === "hours"
+                                ? (bookingDurationMinutes ?? 0) / 60
+                                : bookingDurationMinutes ?? undefined}
+                              step={vehicle.duration_unit === "hours" ? "0.25" : "1"}
+                              value={vehicle.duration_value}
+                              onChange={(event) =>
+                                updateVehicleDuration(
+                                  vehicleId,
+                                  event.target.value,
+                                )
+                              }
+                              className="w-12 rounded border border-line px-1.5 py-1 text-center text-[11px] text-ink"
+                            />
+                            <select
+                              aria-label={`Rental duration unit for ${vehicle.name}`}
+                              value={vehicle.duration_unit}
+                              onChange={(event) =>
+                                updateVehicleDuration(
+                                  vehicleId,
+                                  vehicle.duration_value,
+                                  event.target.value,
+                                )
+                              }
+                              className="rounded border border-line bg-white px-1 py-1 text-[11px] text-ink"
+                            >
+                              <option value="minutes">min</option>
+                              <option value="hours">hours</option>
+                            </select>
+                          </label>
+                          <div className="min-w-0 text-[10px] text-steel">
+                            Estimated cost:{" "}
+                            <span className="font-medium text-ink">
+                              {Number.isInteger(vehicle.duration_minutes) &&
+                              vehicle.price_per_hour != null &&
+                              Number.isFinite(Number(vehicle.price_per_hour))
+                                ? formatResourcePrice(
+                                    Math.ceil(vehicle.duration_minutes / 60) *
+                                      Number(vehicle.price_per_hour),
+                                  )
+                                : "To be assessed"}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${vehicle.name}`}
+                            onClick={() => handleRemoveVehicle(vehicleId)}
+                            className="flex items-center justify-self-end gap-1 text-[11px] text-rose-600 hover:text-rose-800"
+                          >
+                            <Trash2 size={12} />
+                            Remove
+                          </button>
                         </div>
                       );
                     })}
