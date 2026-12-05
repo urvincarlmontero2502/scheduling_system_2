@@ -39,7 +39,7 @@ class SendBookingReminders extends Command
         $failed = false;
 
         BookingRequest::query()
-            ->with(['user', 'resource', 'vehicles'])
+            ->with(['user', 'resource', 'vehicles', 'facilities'])
             ->where('status', 'confirmed')
             ->whereDate('start_date', '>', $today->toDateString())
             ->whereDate('start_date', '<=', $latestReminderDate)

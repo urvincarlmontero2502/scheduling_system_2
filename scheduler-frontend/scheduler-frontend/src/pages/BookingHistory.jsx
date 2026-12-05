@@ -29,7 +29,7 @@ import {
 import { isSpecialEvent } from "../utils/specialEvents";
 import {
   calculateBookingHourlyEstimate,
-  calculateDailyBookingEstimate,
+  calculateFacilityBookingEstimate,
   formatRentalDuration,
   formatResourcePrice,
 } from "../utils/resourcePricing";
@@ -63,6 +63,7 @@ function getResourceImage(booking, resources) {
   return (
     booking.resource_image ||
     booking.vehicles?.[0]?.image_url ||
+    booking.facilities?.[0]?.image_url ||
     (typeof booking.resource === "object" ? booking.resource?.image_url : "") ||
     getResourceRecord(booking, resources)?.image ||
     ""
@@ -303,11 +304,7 @@ export default function BookingHistory() {
       : null;
   const selectedDailyEstimate =
     selectedBooking && selectedResourceType.includes("facility")
-      ? calculateDailyBookingEstimate(
-          selectedBooking.start_date || selectedBooking.date,
-          selectedBooking.end_date || selectedBooking.start_date || selectedBooking.date,
-          selectedBooking.price_per_day,
-        )
+      ? calculateFacilityBookingEstimate(selectedBooking, resources)
       : null;
 
   function handleDelete(bookingId) {
@@ -1128,7 +1125,15 @@ export default function BookingHistory() {
                 <section className="border-b border-slate-100 pb-5">
                   <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">Facility Cost Estimate</h3>
                   <div className="space-y-1 rounded-xl border border-blue-100 bg-blue-50/70 p-4 text-sm text-blue-900">
-                    <p><strong>Daily rate:</strong> {formatResourcePrice(selectedDailyEstimate.dailyRate)} / day</p>
+                    {selectedDailyEstimate.resourceEstimates.map((facility, index) => (
+                      <p key={`${facility.name}-${index}`}>
+                        <strong>{facility.name}:</strong>{" "}
+                        {facility.dailyRate == null
+                          ? "Rate to be assessed"
+                          : `${formatResourcePrice(facility.dailyRate)} / day`}
+                      </p>
+                    ))}
+                    <p><strong>Combined daily rate:</strong> {formatResourcePrice(selectedDailyEstimate.dailyRate)} / day</p>
                     <p><strong>Billable days:</strong> {selectedDailyEstimate.billableDays} (calendar days, inclusive)</p>
                     <p className="mt-1 flex items-center justify-between border-t border-blue-100 pt-2">
                       <strong>Estimated total</strong>

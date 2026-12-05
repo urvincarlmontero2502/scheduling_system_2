@@ -254,8 +254,8 @@ class PriorityEventApplier
                 }
 
                 $this->applyPlacement($booking, $placement);
-                $booking->refresh()->load(['resource', 'vehicles', 'user']);
-                $resourceNames = $booking->vehicles->pluck('name')->all();
+                $booking->refresh()->load(['resource', 'vehicles', 'facilities', 'user']);
+                $resourceNames = $booking->requestedResources()->pluck('name')->all();
                 if ($resourceNames === []) {
                     $resourceNames = [$booking->resource?->name ?? 'Unknown Resource'];
                 }
@@ -727,8 +727,8 @@ class PriorityEventApplier
                 ];
                 $diagnostics['step'] = 'update_special_event_placement';
                 $this->applyPlacement($booking, $placement);
-                $booking->refresh()->load(['resource', 'vehicles', 'user']);
-                $resourceNames = $booking->vehicles->pluck('name')->all();
+                $booking->refresh()->load(['resource', 'vehicles', 'facilities', 'user']);
+                $resourceNames = $booking->requestedResources()->pluck('name')->all();
                 if ($resourceNames === []) {
                     $resourceNames = [$booking->resource?->name ?? 'Unknown Resource'];
                 }
@@ -815,6 +815,12 @@ class PriorityEventApplier
                     $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
                 ])->all();
                 $newBooking->vehicles()->sync($vehicleRates);
+            } else {
+                $diagnostics['step'] = 'attach_facility_resources';
+                $facilityRates = $selectedResources->mapWithKeys(fn (Resource $facility): array => [
+                    $facility->resource_id => ['price_per_day' => $facility->price_per_day],
+                ])->all();
+                $newBooking->facilities()->sync($facilityRates);
             }
 
             $diagnostics['step'] = 'assign_booking_reference';
@@ -832,7 +838,7 @@ class PriorityEventApplier
                 ],
             );
             $diagnostics['step'] = 'load_booking_response';
-            $newBooking->load(['resource', 'user', 'vehicles']);
+            $newBooking->load(['resource', 'user', 'vehicles', 'facilities']);
             $moveRecords[] = [
                 'type' => 'booking_override_booking',
                 'booking_id' => (int) $newBooking->booking_id,
@@ -1627,9 +1633,10 @@ class PriorityEventApplier
      */
     private function applyPlacement(BookingRequest $booking, array $candidate): void
     {
-        $booking->loadMissing(['resource', 'vehicles']);
+        $booking->loadMissing(['resource', 'vehicles', 'facilities']);
         $originalVehicles = $booking->vehicles->sortBy('resource_id')->values();
-        $isVehicleBooking = $originalVehicles->isNotEmpty() || $booking->resource?->type === 'vehicle';
+        $originalFacilities = $booking->facilities->sortBy('resource_id')->values();
+        $isVehicleBooking = strtolower((string) $booking->resource?->type) === 'vehicle';
         if ($isVehicleBooking) {
             $vehicleRates = [];
             foreach ($candidate['resource_ids'] as $index => $resourceId) {
@@ -1638,6 +1645,14 @@ class PriorityEventApplier
                 ];
             }
             $booking->vehicles()->sync($vehicleRates);
+        } else {
+            $facilityRates = [];
+            foreach ($candidate['resource_ids'] as $index => $resourceId) {
+                $facilityRates[$resourceId] = [
+                    'price_per_day' => $originalFacilities->get($index)?->pivot?->price_per_day,
+                ];
+            }
+            $booking->facilities()->sync($facilityRates);
         }
 
         $updates = [
@@ -1665,6 +1680,7 @@ class PriorityEventApplier
     private function bookingSnapshot(BookingRequest $booking): array
     {
         $vehicles = $booking->vehicles;
+        $facilities = $booking->facilities;
         $vehicleIds = $vehicles->pluck('resource_id')
             ->map(fn ($id) => (int) $id)
             ->all();
@@ -1673,14 +1689,17 @@ class PriorityEventApplier
                 (int) $vehicle->resource_id => $vehicle->pivot->price_per_hour,
             ])
             ->all();
-        $resourceIds = $booking->vehicles
-            ->pluck('resource_id')
+        $facilityIds = $facilities->pluck('resource_id')
             ->map(fn ($id) => (int) $id)
             ->all();
+        $facilityRates = $facilities
+            ->mapWithKeys(fn ($facility): array => [
+                (int) $facility->resource_id => $facility->pivot->price_per_day,
+            ])
+            ->all();
+        $resourceIds = $booking->requestedResourceIds();
         if ($resourceIds === []) {
             $resourceIds = [(int) $booking->resource_id];
-        } elseif (! in_array((int) $booking->resource_id, $resourceIds, true)) {
-            $resourceIds[] = (int) $booking->resource_id;
         }
         sort($resourceIds);
 
@@ -1689,6 +1708,8 @@ class PriorityEventApplier
             'resource_ids' => $resourceIds,
             'vehicle_ids' => $vehicleIds,
             'vehicle_rates' => $vehicleRates,
+            'facility_ids' => $facilityIds,
+            'facility_rates' => $facilityRates,
             'start_date' => $booking->start_date instanceof CarbonInterface
                 ? $booking->start_date->toDateString()
                 : (string) $booking->start_date,
@@ -1711,14 +1732,10 @@ class PriorityEventApplier
      */
     private function bookingResourceIds(BookingRequest $booking): array
     {
-        $resourceIds = $booking->vehicles
-            ->pluck('resource_id')
-            ->map(fn ($id): int => (int) $id)
-            ->all();
+        $booking->loadMissing(['resource', 'vehicles', 'facilities']);
+        $resourceIds = $booking->requestedResourceIds();
         if ($resourceIds === []) {
             $resourceIds = [(int) $booking->resource_id];
-        } elseif (! in_array((int) $booking->resource_id, $resourceIds, true)) {
-            $resourceIds[] = (int) $booking->resource_id;
         }
         sort($resourceIds);
 
@@ -1784,7 +1801,7 @@ class PriorityEventApplier
     {
         foreach ($emailNotifications as $notification) {
             $booking = BookingRequest::query()
-                ->with(['user', 'resource', 'vehicles'])
+                ->with(['user', 'resource', 'vehicles', 'facilities'])
                 ->find($notification['booking_id']);
             if (! $booking) {
                 continue;

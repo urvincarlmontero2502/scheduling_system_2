@@ -43,7 +43,7 @@ class ResourceReportController extends Controller
 
         $dateRange = $this->resolveDateRange($validated);
         $query = BookingRequest::withTrashed()
-            ->with(['resource', 'user', 'vehicles'])
+            ->with(['resource', 'user', 'vehicles', 'facilities'])
             ->whereBetween('start_date', [$dateRange['start_date'], $dateRange['end_date']]);
 
         if ($user->isBarangayAdmin()) {
@@ -59,10 +59,14 @@ class ResourceReportController extends Controller
         if ($resourceId !== null) {
             $query->where(function ($builder) use ($resourceId) {
                 $builder->where('resource_id', $resourceId)
-                    ->orWhereHas('vehicles', fn ($vehicles) => $vehicles->where('resources.resource_id', $resourceId));
+                    ->orWhereHas('vehicles', fn ($vehicles) => $vehicles->where('resources.resource_id', $resourceId))
+                    ->orWhereHas('facilities', fn ($facilities) => $facilities->where('resources.resource_id', $resourceId));
             });
         } elseif ($resourceType === 'facility') {
-            $query->whereHas('resource', fn ($resources) => $resources->where('resources.type', 'facility'));
+            $query->where(function ($builder) {
+                $builder->whereHas('facilities', fn ($facilities) => $facilities->where('resources.type', 'facility'))
+                    ->orWhereHas('resource', fn ($resources) => $resources->where('resources.type', 'facility'));
+            });
         } elseif ($resourceType === 'vehicle') {
             $query->where(function ($builder) {
                 $builder->whereHas('vehicles', fn ($vehicles) => $vehicles->where('resources.type', 'vehicle'))

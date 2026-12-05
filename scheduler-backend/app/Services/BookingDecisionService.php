@@ -145,7 +145,7 @@ class BookingDecisionService
                 $lockedGroup = BookingRequest::query()
                     ->whereIn('booking_id', $groupIds)
                     ->where('status', 'processing')
-                    ->with(['user', 'resource', 'vehicles'])
+                    ->with(['user', 'resource', 'vehicles', 'facilities'])
                     ->orderBy('booking_id')
                     ->lockForUpdate()
                     ->get();
@@ -202,7 +202,7 @@ class BookingDecisionService
                         $this->recordDecision($booking, 'confirmed_decision_window', [
                             'priority_tier' => (int) $booking->priority_tier,
                         ]);
-                        $decisions[] = ['booking' => $booking->fresh(['user', 'resource', 'vehicles']), 'status' => 'confirmed'];
+                        $decisions[] = ['booking' => $booking->fresh(['user', 'resource', 'vehicles', 'facilities']), 'status' => 'confirmed'];
 
                         continue;
                     }
@@ -225,7 +225,7 @@ class BookingDecisionService
                         'suggestions' => $suggestions,
                     ]);
                     $decisions[] = [
-                        'booking' => $booking->fresh(['user', 'resource', 'vehicles']),
+                        'booking' => $booking->fresh(['user', 'resource', 'vehicles', 'facilities']),
                         'status' => 'cancelled',
                         'reason' => $message,
                         'suggestions' => $suggestions,
@@ -270,7 +270,7 @@ class BookingDecisionService
 
     private function overlappingProcessingBookings(BookingRequest $booking): Collection
     {
-        $booking->loadMissing('vehicles');
+        $booking->loadMissing(['vehicles', 'facilities']);
         $resourceIds = $this->resourceIds($booking);
         if ($resourceIds === []) {
             return collect();
@@ -327,10 +327,8 @@ class BookingDecisionService
 
     private function resourceIds(BookingRequest $booking): array
     {
-        $booking->loadMissing('vehicles');
-        $ids = $booking->vehicles->pluck('resource_id')
-            ->map(fn ($id) => (int) $id)
-            ->all();
+        $booking->loadMissing(['vehicles', 'facilities']);
+        $ids = $booking->requestedResourceIds();
 
         return array_values(array_unique($ids === [] ? [(int) $booking->resource_id] : $ids));
     }
@@ -350,7 +348,7 @@ class BookingDecisionService
                 continue;
             }
 
-            $resourceNames = $booking->vehicles->pluck('name')->all();
+            $resourceNames = $booking->requestedResources()->pluck('name')->all();
             $resourceName = implode(', ', $resourceNames) ?: ($booking->resource?->name ?? 'Unknown Resource');
             $isConfirmed = $decision['status'] === 'confirmed';
             $reason = $decision['reason'] ?? null;

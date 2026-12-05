@@ -23,9 +23,9 @@ class BookingPriorityEventUpdate extends Mailable
         public string $updateMessage,
         public bool $unplaced,
     ) {
-        $this->booking->loadMissing(['resource', 'vehicles', 'user']);
+        $this->booking->loadMissing(['resource', 'vehicles', 'facilities', 'user']);
         $this->user = $this->booking->user;
-        $this->resourceName = $this->booking->vehicles->pluck('name')->implode(', ')
+        $this->resourceName = $this->booking->requestedResources()->pluck('name')->implode(', ')
             ?: ($this->booking->resource?->name ?? 'Unknown Resource');
     }
 

@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  getBookingResourceIds,
+  getBookingResourceNames,
+} from "./bookingResources.js";
+
+test("uses facility records when generic resource names are unavailable", () => {
+  const booking = {
+    resource_names: [],
+    facilities: [
+      { resource_id: 7, name: "Municipal Hall" },
+      { resource_id: 9, name: "Conference Room" },
+    ],
+  };
+
+  assert.deepEqual(getBookingResourceNames(booking), [
+    "Municipal Hall",
+    "Conference Room",
+  ]);
+  assert.deepEqual(getBookingResourceIds(booking), ["7", "9"]);
+});

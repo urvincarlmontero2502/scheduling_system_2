@@ -85,6 +85,84 @@ export function calculateDailyBookingEstimate(startDate, endDate, rate) {
   };
 }
 
+export function calculateFacilityBookingEstimate(booking, resources = []) {
+  const resourceNames = Array.isArray(booking?.resource_names)
+    ? booking.resource_names
+    : [];
+  const facilities =
+    Array.isArray(booking?.facilities) && booking.facilities.length
+      ? booking.facilities
+      : [
+          {
+            resource_id: booking?.resource_id,
+            name:
+              booking?.resource_name ||
+              booking?.resource?.name ||
+              (typeof booking?.resource === "string" ? booking.resource : ""),
+            price_per_day: booking?.price_per_day,
+          },
+        ];
+  const dateRange = String(booking?.date || "").split(/\s+to\s+/i);
+  const startDate = booking?.start_date || dateRange[0];
+  const endDate = booking?.end_date || dateRange[1] || startDate;
+  const estimates = facilities.map((facility, index) => {
+    const resourceId =
+      facility.resource_id ?? facility.id ?? facility.pivot?.resource_id;
+    const resource = resources.find(
+      (item) =>
+        (resourceId != null &&
+          String(item.resource_id ?? item.id) === String(resourceId)) ||
+        (facility.name &&
+          String(item.name || item.resource_name || "").toLowerCase() ===
+            String(facility.name).toLowerCase()),
+    );
+    const rate =
+      facility.pivot?.price_per_day ??
+      facility.price_per_day ??
+      (resourceId != null &&
+        String(resourceId) === String(booking?.resource_id)
+        ? booking?.price_per_day
+        : null) ??
+      resource?.price_per_day;
+
+    return {
+      name:
+        facility.name ||
+        facility.resource_name ||
+        resourceNames[index] ||
+        resource?.name ||
+        resource?.resource_name ||
+        `Facility ${index + 1}`,
+      rate,
+      estimate: calculateDailyBookingEstimate(startDate, endDate, rate),
+    };
+  });
+  const firstEstimate = estimates[0]?.estimate;
+  if (!firstEstimate) return null;
+
+  const allRatesConfigured = estimates.every(({ estimate }) =>
+    Number.isFinite(estimate?.dailyRate),
+  );
+  const allTotalsConfigured = estimates.every(({ estimate }) =>
+    Number.isFinite(estimate?.total),
+  );
+
+  return {
+    billableDays: firstEstimate.billableDays,
+    dailyRate: allRatesConfigured
+      ? estimates.reduce((total, { estimate }) => total + estimate.dailyRate, 0)
+      : null,
+    total: allTotalsConfigured
+      ? estimates.reduce((total, { estimate }) => total + estimate.total, 0)
+      : null,
+    resourceEstimates: estimates.map(({ name, estimate }) => ({
+      name,
+      dailyRate: estimate?.dailyRate ?? null,
+      total: estimate?.total ?? null,
+    })),
+  };
+}
+
 export function formatRentalDuration(durationMinutes) {
   return `${Math.floor(durationMinutes / 60)}h${
     durationMinutes % 60 ? ` ${durationMinutes % 60}m` : ""

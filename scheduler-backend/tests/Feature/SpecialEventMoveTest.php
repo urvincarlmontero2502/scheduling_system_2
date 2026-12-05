@@ -612,6 +612,12 @@ class SpecialEventMoveTest extends TestCase
             $table->decimal('price_per_hour', 10, 2)->nullable();
             $table->primary(['booking_id', 'resource_id']);
         });
+        Schema::create('booking_facilities', function (Blueprint $table) {
+            $table->unsignedBigInteger('booking_id');
+            $table->unsignedBigInteger('resource_id');
+            $table->decimal('price_per_day', 10, 2)->nullable();
+            $table->primary(['booking_id', 'resource_id']);
+        });
 
         Schema::create('resource_blocked_periods', function (Blueprint $table) {
             $table->id();

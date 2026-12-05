@@ -9,7 +9,7 @@ class BookingStatementOfAccount
 {
     public function build(BookingRequest $booking): array
     {
-        $booking->loadMissing(['resource', 'user', 'vehicles']);
+        $booking->loadMissing(['resource', 'user', 'vehicles', 'facilities']);
 
         $startDate = Carbon::parse($booking->start_date)->startOfDay();
         $endDate = Carbon::parse($booking->end_date ?? $booking->start_date)->startOfDay();
@@ -26,35 +26,35 @@ class BookingStatementOfAccount
                 : $endDate->copy()->addDay()->startOfDay();
             $durationMinutes = max(0, (int) floor(($endAt->getTimestamp() - $startAt->getTimestamp()) / 60));
             $quantity = (int) ceil($durationMinutes / 60);
-                $vehicles = $booking->vehicles;
-                if ($vehicles->isEmpty()) {
-                    $vehicles = collect([$resource]);
-                }
-                $charges = $vehicles->map(function ($vehicle) use ($booking, $quantity) {
-                    $rate = $this->validRate(
-                        $vehicle->pivot?->price_per_hour
-                            ?? ((int) $vehicle->resource_id === (int) $booking->resource_id
-                                ? $booking->price_per_hour
-                                : $vehicle->price_per_hour)
-                    );
-                    $amount = $rate !== null && $quantity > 0
-                        ? round($rate * $quantity, 2)
-                        : null;
+            $vehicles = $booking->vehicles;
+            if ($vehicles->isEmpty()) {
+                $vehicles = collect([$resource]);
+            }
+            $charges = $vehicles->map(function ($vehicle) use ($booking, $quantity) {
+                $rate = $this->validRate(
+                    $vehicle->pivot?->price_per_hour
+                        ?? ((int) $vehicle->resource_id === (int) $booking->resource_id
+                            ? $booking->price_per_hour
+                            : $vehicle->price_per_hour)
+                );
+                $amount = $rate !== null && $quantity > 0
+                    ? round($rate * $quantity, 2)
+                    : null;
 
-                    return [
-                        'resource_name' => $vehicle->name,
-                        'quantity' => $quantity,
-                        'quantity_label' => "{$quantity} billable hour".($quantity === 1 ? '' : 's'),
-                        'rate' => $rate,
-                        'amount' => $amount,
-                        'amount_formatted' => $amount === null ? null : '₱'.number_format($amount, 2),
-                    ];
-                })->values();
-                $rate = $charges->count() === 1 ? $charges->first()['rate'] : null;
-                $amount = $charges->contains(fn ($charge) => $charge['amount'] === null)
-                    ? null
-                    : round((float) $charges->sum('amount'), 2);
-                $chargeTitle = $charges->count() === 1 ? 'Vehicle rental' : 'Vehicle rentals';
+                return [
+                    'resource_name' => $vehicle->name,
+                    'quantity' => $quantity,
+                    'quantity_label' => "{$quantity} billable hour".($quantity === 1 ? '' : 's'),
+                    'rate' => $rate,
+                    'amount' => $amount,
+                    'amount_formatted' => $amount === null ? null : '₱'.number_format($amount, 2),
+                ];
+            })->values();
+            $rate = $charges->count() === 1 ? $charges->first()['rate'] : null;
+            $amount = $charges->contains(fn ($charge) => $charge['amount'] === null)
+                ? null
+                : round((float) $charges->sum('amount'), 2);
+            $chargeTitle = $charges->count() === 1 ? 'Vehicle rental' : 'Vehicle rentals';
             $quantityLabel = "{$quantity} billable hour".($quantity === 1 ? '' : 's');
             $rateLabel = 'Hourly rate';
             $durationLabel = sprintf(
@@ -66,18 +66,34 @@ class BookingStatementOfAccount
             $quantity = $endDate >= $startDate
                 ? (int) $startDate->diffInDays($endDate) + 1
                 : 0;
-            $rate = $this->validRate($booking->price_per_day ?? $resource?->price_per_day);
-            $amount = $rate !== null && $quantity > 0
-                ? round($rate * $quantity, 2)
-                : null;
-            $charges = collect([[
-                'resource_name' => $resource?->name ?? 'Unknown Resource',
-                'quantity' => $quantity,
-                'quantity_label' => "{$quantity} booked day".($quantity === 1 ? '' : 's'),
-                'rate' => $rate,
-                'amount' => $amount,
-                'amount_formatted' => $amount === null ? null : '₱'.number_format($amount, 2),
-            ]]);
+            $facilities = $booking->requestedResources();
+            if ($facilities->isEmpty()) {
+                $facilities = collect([$resource])->filter();
+            }
+            $charges = $facilities->map(function ($facility) use ($booking, $quantity) {
+                $rate = $this->validRate(
+                    $facility->pivot?->price_per_day
+                        ?? ((int) $facility->resource_id === (int) $booking->resource_id
+                            ? $booking->price_per_day
+                            : $facility->price_per_day)
+                );
+                $amount = $rate !== null && $quantity > 0
+                    ? round($rate * $quantity, 2)
+                    : null;
+
+                return [
+                    'resource_name' => $facility->name,
+                    'quantity' => $quantity,
+                    'quantity_label' => "{$quantity} booked day".($quantity === 1 ? '' : 's'),
+                    'rate' => $rate,
+                    'amount' => $amount,
+                    'amount_formatted' => $amount === null ? null : '₱'.number_format($amount, 2),
+                ];
+            })->values();
+            $rate = $charges->count() === 1 ? $charges->first()['rate'] : null;
+            $amount = $charges->contains(fn ($charge) => $charge['amount'] === null)
+                ? null
+                : round((float) $charges->sum('amount'), 2);
             $chargeTitle = 'Facility use';
             $quantityLabel = "{$quantity} booked day".($quantity === 1 ? '' : 's');
             $rateLabel = 'Daily rate';
