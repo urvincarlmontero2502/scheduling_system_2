@@ -19,6 +19,12 @@ class SpecialEventMoveService
 {
     private const TIMEZONE = 'Asia/Manila';
 
+    private const BOOKING_OVERRIDE_GROUPS = [
+        'same_month' => 'Same month, other dates',
+        'same_date_next_month' => 'Same date next month',
+        'other_resources' => 'Other resources',
+    ];
+
     public function __construct(
         private readonly BookingAvailabilityService $availability,
         private readonly ActivityLogger $activityLogger,
@@ -26,7 +32,7 @@ class SpecialEventMoveService
     ) {}
 
     /**
-     * Suggest same-time destinations for a special-event segment displaced by a booking.
+     * Suggest same-time destinations for a whole special event displaced by a booking.
      *
      * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $eventSlot
      * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $newBookingSlot
@@ -41,15 +47,14 @@ class SpecialEventMoveService
         ?string $relocationMonth = null,
     ): array {
         $sourceMonth = Carbon::parse($eventSlot['start_date'], self::TIMEZONE)->format('Y-m');
-        $targetMonth = $relocationMonth
-            ?? Carbon::createFromFormat('!Y-m', $sourceMonth, self::TIMEZONE)->addMonth()->format('Y-m');
+        $targetMonth = $relocationMonth ?? $sourceMonth;
         $targetStart = $this->bookingOverrideTargetStart($targetMonth, $sourceMonth, $relocationMonth !== null);
         $targetEnd = $targetStart->copy()->endOfMonth();
         $eventStart = Carbon::parse($eventSlot['start_date'], self::TIMEZONE);
-        $spanDays = (int) $eventStart->diffInDays(Carbon::parse($eventSlot['end_date'], self::TIMEZONE));
+        $eventEnd = Carbon::parse($eventSlot['end_date'], self::TIMEZONE);
+        $spanDays = (int) $eventStart->diffInDays($eventEnd);
         $targetDay = min((int) $eventStart->format('j'), $targetEnd->day);
-        $defaultStart = $targetStart->copy()->day($targetDay);
-        $dateAdjusted = $targetDay !== (int) $eventStart->format('j');
+        $targetDate = $targetStart->copy()->day($targetDay);
         $originalResourceIds = array_values(array_unique(array_map('intval', $eventSlot['resource_ids'])));
         sort($originalResourceIds);
 
@@ -103,33 +108,42 @@ class SpecialEventMoveService
             ->get()
             ->keyBy('resource_id');
         $movingIds = array_values(array_unique(array_map('intval', $movingBookingIds)));
-        $candidateData = fn (array $resourceIds, Carbon $start, bool $adjusted, bool $isDefault): array => $this->bookingOverrideCandidateData(
+        $candidateData = fn (
+            array $resourceIds,
+            Carbon $start,
+            string $group,
+            bool $dateAdjusted = false,
+        ): array => $this->bookingOverrideCandidateData(
             $resourceIds,
             $resourcesById,
             $start->toDateString(),
             $start->copy()->addDays($spanDays)->toDateString(),
             $eventSlot['start_time'],
             $eventSlot['end_time'],
-            $adjusted,
-            $isDefault,
+            $group,
+            self::BOOKING_OVERRIDE_GROUPS[$group],
+            $dateAdjusted,
+            $this->daysMoved($eventStart, $start),
             $targetMonth,
         );
-        $defaultCandidate = $candidateData($originalResourceIds, $defaultStart, $dateAdjusted, true);
 
-        if ($this->bookingOverrideCandidateIsFree(
-            $defaultCandidate,
-            $newBookingSlot,
-            $movingIds,
-            $resourcesById,
-            $newBookingResources,
-        )) {
-            return [$defaultCandidate];
-        }
-
-        $candidates = [];
-        foreach ($this->nearestDates($defaultStart->toDateString(), $targetStart, $targetEnd) as $date) {
+        $groups = [
+            'same_month' => [],
+            'same_date_next_month' => [],
+            'other_resources' => [],
+        ];
+        foreach ($this->nearestDates($targetDate->toDateString(), $targetStart, $targetEnd) as $date) {
             $candidateStart = Carbon::parse($date, self::TIMEZONE);
-            $candidate = $candidateData($originalResourceIds, $candidateStart, false, false);
+            if ($candidateStart->toDateString() === $eventStart->toDateString()) {
+                continue;
+            }
+
+            $candidateEnd = $candidateStart->copy()->addDays($spanDays);
+            if ($candidateEnd->gt($targetEnd)) {
+                continue;
+            }
+
+            $candidate = $candidateData($originalResourceIds, $candidateStart, 'same_month');
             if ($this->bookingOverrideCandidateIsFree(
                 $candidate,
                 $newBookingSlot,
@@ -137,15 +151,38 @@ class SpecialEventMoveService
                 $resourcesById,
                 $newBookingResources,
             )) {
-                $candidates[] = $candidate;
-                if (count($candidates) >= 5) {
+                $groups['same_month'][] = $candidate;
+                if (count($groups['same_month']) >= 5) {
                     break;
                 }
             }
         }
 
+        $nextMonthStart = $targetStart->copy()->addMonth()->startOfMonth();
+        $nextMonthEnd = $nextMonthStart->copy()->endOfMonth();
+        $nextMonthDay = min((int) $eventStart->format('j'), $nextMonthEnd->day);
+        $nextMonthDate = $nextMonthStart->copy()->day($nextMonthDay);
+        $nextMonthCandidateEnd = $nextMonthDate->copy()->addDays($spanDays);
+        if ($nextMonthCandidateEnd->lte($nextMonthEnd)) {
+            $nextMonthCandidate = $candidateData(
+                $originalResourceIds,
+                $nextMonthDate,
+                'same_date_next_month',
+                $nextMonthDay !== (int) $eventStart->format('j'),
+            );
+            if ($this->bookingOverrideCandidateIsFree(
+                $nextMonthCandidate,
+                $newBookingSlot,
+                $movingIds,
+                $resourcesById,
+                $newBookingResources,
+            )) {
+                $groups['same_date_next_month'][] = $nextMonthCandidate;
+            }
+        }
+
         foreach (array_slice($resourceSets, 1) as $resourceIds) {
-            $candidate = $candidateData($resourceIds, $defaultStart, $dateAdjusted, false);
+            $candidate = $candidateData($resourceIds, $eventStart, 'other_resources');
             if ($this->bookingOverrideCandidateIsFree(
                 $candidate,
                 $newBookingSlot,
@@ -153,11 +190,14 @@ class SpecialEventMoveService
                 $resourcesById,
                 $newBookingResources,
             )) {
-                $candidates[] = $candidate;
+                $groups['other_resources'][] = $candidate;
+                if (count($groups['other_resources']) >= 5) {
+                    break;
+                }
             }
         }
 
-        return $candidates;
+        return array_merge(...array_values($groups));
     }
 
     /**
@@ -1465,15 +1505,9 @@ class SpecialEventMoveService
             return $targetStart;
         }
 
-        if ($targetMonth === $sourceMonth) {
+        if ($targetStart->lt(Carbon::now(self::TIMEZONE)->startOfMonth())) {
             throw ValidationException::withMessages([
-                'special_event_relocation_month' => ['The relocation month must differ from the special event month.'],
-            ]);
-        }
-
-        if ($targetStart->lte(Carbon::now(self::TIMEZONE)->startOfMonth())) {
-            throw ValidationException::withMessages([
-                'special_event_relocation_month' => ['The relocation month must be in the future.'],
+                'special_event_relocation_month' => ['The relocation month cannot be in the past.'],
             ]);
         }
 
@@ -1492,8 +1526,10 @@ class SpecialEventMoveService
         string $endDate,
         ?string $startTime,
         ?string $endTime,
+        string $group,
+        string $groupLabel,
         bool $dateAdjusted,
-        bool $isDefault,
+        int $daysMoved,
         string $relocationMonth,
     ): array {
         $resources = collect($resourceIds)
@@ -1517,10 +1553,19 @@ class SpecialEventMoveService
             'end_date' => $endDate,
             'start_time' => $startTime,
             'end_time' => $endTime,
+            'group' => $group,
+            'group_label' => $groupLabel,
             'date_adjusted' => $dateAdjusted,
-            'is_default' => $isDefault,
+            'days_moved' => $daysMoved,
             'relocation_month' => $relocationMonth,
         ];
+    }
+
+    private function daysMoved(Carbon $originalStart, Carbon $candidateStart): int
+    {
+        $days = abs((int) $originalStart->diffInDays($candidateStart));
+
+        return $candidateStart->lt($originalStart) ? -$days : $days;
     }
 
     /**
@@ -1552,6 +1597,21 @@ class SpecialEventMoveService
 
         [$candidateStart, $candidateEnd] = $this->bookingOverrideRange($candidate);
         [$newBookingStart, $newBookingEnd] = $this->bookingOverrideRange($newBookingSlot);
+        if ($candidateStart->lte(Carbon::now(self::TIMEZONE))) {
+            return false;
+        }
+
+        $sharesResource = array_intersect(
+            array_map('intval', $candidate['resource_ids']),
+            array_map('intval', $newBookingSlot['resource_ids']),
+        ) !== [];
+        if (
+            $sharesResource
+            && $candidate['start_date'] <= $newBookingSlot['end_date']
+            && $candidate['end_date'] >= $newBookingSlot['start_date']
+        ) {
+            return false;
+        }
 
         foreach ($candidate['resource_ids'] as $resourceId) {
             $resource = $resourcesById->get((int) $resourceId);

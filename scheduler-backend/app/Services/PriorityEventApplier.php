@@ -721,12 +721,10 @@ class PriorityEventApplier
                 $diagnostics['booking_id'] = $bookingId;
                 $before = $this->bookingSnapshot($booking);
                 $placement = $placements[$bookingId];
-                $affectedSegment = $this->planner->affectedSpecialEventSegment($booking, $newBookingSlot);
-                $diagnostics['step'] = 'preserve_unaffected_special_event_days';
-                $fragmentBookingIds = $this->preserveUnaffectedSpecialEventDates(
-                    $booking,
-                    $affectedSegment,
-                );
+                $originalSpan = [
+                    'start_date' => $booking->start_date->toDateString(),
+                    'end_date' => $booking->end_date->toDateString(),
+                ];
                 $diagnostics['step'] = 'update_special_event_placement';
                 $this->applyPlacement($booking, $placement);
                 $booking->refresh()->load(['resource', 'vehicles', 'user']);
@@ -760,26 +758,13 @@ class PriorityEventApplier
                     'status' => 'moved',
                     'before' => $before,
                     'after' => $this->bookingSnapshot($booking),
-                    'fragment_booking_ids' => $fragmentBookingIds,
                 ];
-                foreach ($fragmentBookingIds as $fragmentBookingId) {
-                    $fragment = BookingRequest::query()
-                        ->with(['resource', 'vehicles'])
-                        ->findOrFail($fragmentBookingId);
-                    $moveRecords[] = [
-                        'type' => 'booking_override_event_fragment',
-                        'booking_id' => $fragmentBookingId,
-                        'status' => 'created',
-                        'parent_booking_id' => $bookingId,
-                        'after' => $this->bookingSnapshot($fragment),
-                    ];
-                }
 
                 $diagnostics['step'] = 'insert_special_event_move';
                 $this->recordAnnualSpecialEventMove(
                     $booking,
                     $before,
-                    $affectedSegment,
+                    $originalSpan,
                     $placement,
                     $batchId,
                     $actor,
@@ -1385,53 +1370,6 @@ class PriorityEventApplier
         }
 
         DB::table('special_event_moves')->insert($moves);
-    }
-
-    /**
-     * Keep each unaffected date of a multi-day special event as its own booking.
-     *
-     * @param  array{resource_ids: array<int>, start_date: string, end_date: string, start_time: ?string, end_time: ?string}  $affectedSegment
-     * @return array<int>
-     */
-    private function preserveUnaffectedSpecialEventDates(
-        BookingRequest $booking,
-        array $affectedSegment,
-    ): array {
-        $booking->loadMissing('vehicles');
-        $vehicleRates = $booking->vehicles
-            ->mapWithKeys(fn (Resource $vehicle): array => [
-                (int) $vehicle->resource_id => ['price_per_hour' => $vehicle->pivot->price_per_hour],
-            ])
-            ->all();
-        $fragmentBookingIds = [];
-
-        foreach (CarbonPeriod::create(
-            Carbon::parse($booking->start_date),
-            Carbon::parse($booking->end_date),
-        ) as $date) {
-            $dateString = $date->toDateString();
-            if (
-                $dateString >= $affectedSegment['start_date']
-                && $dateString <= $affectedSegment['end_date']
-            ) {
-                continue;
-            }
-
-            $fragment = $booking->replicate(['reference_id']);
-            $fragment->forceFill([
-                'start_date' => $dateString,
-                'end_date' => $dateString,
-                'reference_id' => null,
-                'priority_event_batch_id' => null,
-            ])->save();
-            if ($vehicleRates !== []) {
-                $fragment->vehicles()->sync($vehicleRates);
-            }
-
-            $fragmentBookingIds[] = (int) $fragment->booking_id;
-        }
-
-        return $fragmentBookingIds;
     }
 
     private function notifyAdminsOfSpecialEventRelocation(BookingRequest $booking, string $message): void

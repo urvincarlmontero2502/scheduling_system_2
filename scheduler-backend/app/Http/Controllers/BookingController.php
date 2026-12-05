@@ -1780,7 +1780,8 @@ class BookingController extends Controller
                 }
 
                 $eventRelocationMonth = $relocationMonthsByBookingId[(int) $booking->booking_id]
-                    ?? $relocationMonth;
+                    ?? $relocationMonth
+                    ?? Carbon::parse($booking->start_date)->format('Y-m');
                 $candidates = $planner->specialEventCandidates(
                     $booking,
                     $newBookingSlot,
@@ -1802,8 +1803,7 @@ class BookingController extends Controller
                         'start_time' => $booking->start_time,
                         'end_time' => $booking->end_time,
                     ],
-                    'relocation_month' => $eventRelocationMonth
-                        ?? Carbon::parse($affectedDates[0])->startOfMonth()->addMonth()->format('Y-m'),
+                    'relocation_month' => $eventRelocationMonth,
                     'affected_dates' => $affectedDates,
                     'spans_multiple_days' => ! $booking->start_date->isSameDay($booking->end_date),
                     'candidates' => $candidates,

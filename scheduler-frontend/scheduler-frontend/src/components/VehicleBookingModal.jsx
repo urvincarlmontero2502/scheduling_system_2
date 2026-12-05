@@ -37,7 +37,6 @@ import SpecialEventReallocationPicker from "./SpecialEventReallocationPicker";
 import {
   appendSpecialEventRelocations,
   createBookingFormData,
-  createDefaultSpecialEventReallocationChoices,
   createSpecialEventReallocationState,
   shouldShowBookingConflict,
 } from "../utils/specialEventReallocationUi.js";
@@ -599,9 +598,7 @@ export default function VehicleBookingModal({
       });
       if (data?.needs_reallocation) {
         setReallocationPlan(data);
-        setReallocationChoices(
-          createDefaultSpecialEventReallocationChoices(data),
-        );
+        setReallocationChoices({});
         setReallocationNotice("");
       } else {
         setReallocationPlan((current) => ({
@@ -620,9 +617,7 @@ export default function VehicleBookingModal({
       const data = error?.response?.data || {};
       if (data.needs_reallocation) {
         setReallocationPlan(data);
-        setReallocationChoices(
-          createDefaultSpecialEventReallocationChoices(data),
-        );
+        setReallocationChoices({});
         setReallocationNotice("");
       } else {
         setRelocationMonth(reallocationPlan?.relocation_month || "");
@@ -1640,6 +1635,7 @@ export default function VehicleBookingModal({
           plan={reallocationPlan}
           selections={reallocationChoices}
           resources={availableVehicles}
+          overrideReason={specialEventOverrideReason}
           relocationMonth={relocationMonth}
           onMonthChange={refreshReallocationCandidates}
           onSelect={(bookingId, candidate) =>

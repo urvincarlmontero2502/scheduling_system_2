@@ -30,7 +30,6 @@ import SpecialEventReallocationPicker from "./SpecialEventReallocationPicker";
 import {
   appendSpecialEventRelocations,
   createBookingFormData,
-  createDefaultSpecialEventReallocationChoices,
   createSpecialEventReallocationState,
   shouldShowBookingConflict,
 } from "../utils/specialEventReallocationUi.js";
@@ -622,9 +621,7 @@ export default function FacilityBookingModal({
       });
       if (data?.needs_reallocation) {
         setReallocationPlan(data);
-        setReallocationChoices(
-          createDefaultSpecialEventReallocationChoices(data),
-        );
+        setReallocationChoices({});
         setReallocationNotice("");
       } else {
         setReallocationPlan((current) => ({
@@ -643,9 +640,7 @@ export default function FacilityBookingModal({
       const data = error?.response?.data || {};
       if (data.needs_reallocation) {
         setReallocationPlan(data);
-        setReallocationChoices(
-          createDefaultSpecialEventReallocationChoices(data),
-        );
+        setReallocationChoices({});
         setReallocationNotice("");
       } else {
         setRelocationMonth(reallocationPlan?.relocation_month || "");
@@ -1583,6 +1578,7 @@ export default function FacilityBookingModal({
           plan={reallocationPlan}
           selections={reallocationChoices}
           resources={availableFacilities}
+          overrideReason={specialEventOverrideReason}
           relocationMonth={relocationMonth}
           onMonthChange={refreshReallocationCandidates}
           onSelect={(bookingId, candidate) =>

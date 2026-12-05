@@ -4,9 +4,9 @@ import {
   appendSpecialEventRelocations,
   canConfirmSpecialEventReallocation,
   createBookingFormData,
-  createDefaultSpecialEventReallocationChoices,
   findSpecialEventRelocationConflict,
   formatSpecialEventCandidate,
+  groupSpecialEventCandidates,
   shouldShowBookingConflict,
   createSpecialEventReallocationState,
 } from "./specialEventReallocationUi.js";
@@ -63,15 +63,19 @@ test("requires a valid candidate choice for every affected special event", () =>
       { booking_id: 2, candidates: [sameSlot] },
     ],
   };
+  const selections = {
+    1: sameSlot,
+    2: { ...sameSlot, resource_ids: [5] },
+  };
 
   assert.equal(canConfirmSpecialEventReallocation(plan, { 1: sameSlot }), false);
+  assert.equal(canConfirmSpecialEventReallocation(plan, selections), false);
   assert.equal(
     canConfirmSpecialEventReallocation(
       plan,
-      {
-        1: sameSlot,
-        2: { ...sameSlot, resource_ids: [5] },
-      },
+      selections,
+      [],
+      "Urgent community event",
     ),
     true,
   );
@@ -80,6 +84,7 @@ test("requires a valid candidate choice for every affected special event", () =>
       plan,
       { 1: sameSlot, 2: sameSlot },
       [{ resource_id: 4, buffer_minutes: 0 }],
+      "Urgent community event",
     ),
     false,
   );
@@ -87,6 +92,8 @@ test("requires a valid candidate choice for every affected special event", () =>
     canConfirmSpecialEventReallocation(
       { ...plan, can_proceed: false },
       { 1: sameSlot, 2: sameSlot },
+      [],
+      "Urgent community event",
     ),
     false,
   );
@@ -100,6 +107,8 @@ test("requires a valid candidate choice for every affected special event", () =>
         ],
       },
       { 1: sameSlot, 2: sameSlot },
+      [],
+      "Urgent community event",
     ),
     false,
   );
@@ -131,53 +140,55 @@ test("identifies candidate conflicts with another special event's current pick",
   );
 });
 
-test("formats candidate dates, 12-hour times, resource, and default note", () => {
+test("formats candidate dates, 12-hour times, resource, and day movement", () => {
   const candidate = {
-    start_date: "2027-01-21",
-    end_date: "2027-01-21",
+    start_date: "2026-12-22",
+    end_date: "2026-12-22",
     start_time: "07:00:00",
     end_time: "17:00:00",
     resource_name: "Municipal Gymnasium",
-    is_default: true,
-    relocation_month: "2027-01",
+    days_moved: 1,
   };
   assert.equal(
-    formatSpecialEventCandidate(candidate, {
-      original: { start_date: "2026-12-21" },
-    }),
-    "Jan 21, 2027, 7:00 AM to 5:00 PM, Municipal Gymnasium (same date and time next month)",
+    formatSpecialEventCandidate(candidate),
+    "Dec 22, 2026, 7:00 AM to 5:00 PM, Municipal Gymnasium (1 day later)",
   );
   assert.match(
-    formatSpecialEventCandidate(
-      { ...candidate, date_adjusted: true },
-      { original: { start_date: "2027-01-31" } },
-    ),
-    /\(date adjusted\)$/,
+    formatSpecialEventCandidate({
+      ...candidate,
+      start_date: "2027-02-28",
+      date_adjusted: true,
+      days_moved: 28,
+    }),
+    /\(date adjusted, 28 days later\)$/,
   );
 });
 
-test("preselects each default candidate and hides the conflict message for admins", () => {
-  const defaultCandidate = { ...sameSlot, is_default: true };
+test("groups suggestions by their section and leaves every choice unselected", () => {
+  const candidates = [
+    { ...sameSlot, group: "other_resources" },
+    { ...sameSlot, start_date: "2027-08-13", group: "same_month" },
+    { ...sameSlot, start_date: "2027-09-12", group: "same_date_next_month" },
+  ];
+  const groups = groupSpecialEventCandidates(candidates);
+  assert.deepEqual(groups.map(({ label }) => label), [
+    "Same month, other dates",
+    "Same date next month",
+    "Other resources",
+  ]);
+  assert.equal(groups[0].candidates[0], candidates[1]);
+  assert.equal(groups[1].candidates[0], candidates[2]);
+  assert.equal(groups[2].candidates[0], candidates[0]);
   const plan = {
-    relocation_month: "2027-08",
-    affected_special_events: [
-      {
-        booking_id: 6,
-        candidates: [{ ...sameSlot }, defaultCandidate],
-      },
-    ],
+    affected_special_events: [{ booking_id: 6, candidates }],
   };
-
-  assert.deepEqual(createDefaultSpecialEventReallocationChoices(plan), {
-    6: defaultCandidate,
-  });
   assert.equal(shouldShowBookingConflict(true, true, plan), false);
-  assert.equal(shouldShowBookingConflict(true, false, plan), true);
+  assert.equal(shouldShowBookingConflict(true, false, { affected_special_events: [] }), true);
   assert.equal(shouldShowBookingConflict(true, true, null), true);
 });
 
-test("stale placement responses reopen with refreshed default choices and exact notice", () => {
-  const candidate = { ...sameSlot, is_default: true };
+test("stale placement responses reopen with no choices and the exact notice", () => {
+  const candidate = { ...sameSlot, group: "same_month" };
   const state = createSpecialEventReallocationState({
     type: "needs_reallocation",
     message: "That place is no longer available. Please choose again.",
@@ -191,5 +202,9 @@ test("stale placement responses reopen with refreshed default choices and exact 
 
   assert.equal(state.relocationMonth, "2027-09");
   assert.equal(state.notice, "That place is no longer available. Please choose again.");
-  assert.deepEqual(state.choices, { 12: candidate });
+  assert.deepEqual(state.choices, {});
+  assert.deepEqual(
+    state.plan.affected_special_events[0].candidates,
+    [candidate],
+  );
 });
