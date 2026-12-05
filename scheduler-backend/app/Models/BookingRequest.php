@@ -126,9 +126,8 @@ class BookingRequest extends Model
 
     public function requestedResources(): Collection
     {
-        $resources = strtolower((string) $this->resource?->type) === 'vehicle'
-            ? $this->vehicles
-            : $this->facilities;
+        $resources = $this->facilities->concat($this->vehicles)
+            ->unique('resource_id');
 
         if ($resources->isNotEmpty()) {
             return $resources

@@ -809,19 +809,21 @@ class PriorityEventApplier
             ]);
             $diagnostics['booking_id'] = (int) $newBooking->booking_id;
 
-            if (strtolower($primaryResource->type) === 'vehicle') {
-                $diagnostics['step'] = 'attach_vehicle_resources';
-                $vehicleRates = $selectedResources->mapWithKeys(fn (Resource $vehicle): array => [
+            $diagnostics['step'] = 'attach_booking_resources';
+            $vehicleRates = $selectedResources
+                ->filter(fn (Resource $selectedResource): bool => strtolower($selectedResource->type) === 'vehicle')
+                ->mapWithKeys(fn (Resource $vehicle): array => [
                     $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
-                ])->all();
-                $newBooking->vehicles()->sync($vehicleRates);
-            } else {
-                $diagnostics['step'] = 'attach_facility_resources';
-                $facilityRates = $selectedResources->mapWithKeys(fn (Resource $facility): array => [
+                ])
+                ->all();
+            $facilityRates = $selectedResources
+                ->filter(fn (Resource $selectedResource): bool => strtolower($selectedResource->type) === 'facility')
+                ->mapWithKeys(fn (Resource $facility): array => [
                     $facility->resource_id => ['price_per_day' => $facility->price_per_day],
-                ])->all();
-                $newBooking->facilities()->sync($facilityRates);
-            }
+                ])
+                ->all();
+            $newBooking->vehicles()->sync($vehicleRates);
+            $newBooking->facilities()->sync($facilityRates);
 
             $diagnostics['step'] = 'assign_booking_reference';
             $referenceId = 'JBG-'.date('Y').'-'.str_pad((string) $newBooking->booking_id, 4, '0', STR_PAD_LEFT);
@@ -1636,27 +1638,40 @@ class PriorityEventApplier
         $booking->loadMissing(['resource', 'vehicles', 'facilities']);
         $originalVehicles = $booking->vehicles->sortBy('resource_id')->values();
         $originalFacilities = $booking->facilities->sortBy('resource_id')->values();
-        $isVehicleBooking = strtolower((string) $booking->resource?->type) === 'vehicle';
-        if ($isVehicleBooking) {
-            $vehicleRates = [];
-            foreach ($candidate['resource_ids'] as $index => $resourceId) {
-                $vehicleRates[$resourceId] = [
-                    'price_per_hour' => $originalVehicles->get($index)?->pivot?->price_per_hour,
-                ];
-            }
-            $booking->vehicles()->sync($vehicleRates);
-        } else {
-            $facilityRates = [];
-            foreach ($candidate['resource_ids'] as $index => $resourceId) {
-                $facilityRates[$resourceId] = [
-                    'price_per_day' => $originalFacilities->get($index)?->pivot?->price_per_day,
-                ];
-            }
-            $booking->facilities()->sync($facilityRates);
+        $candidateResourceIds = array_values(array_map('intval', $candidate['resource_ids']));
+        $candidateResources = Resource::withTrashed()
+            ->whereIn('resource_id', $candidateResourceIds)
+            ->get()
+            ->keyBy('resource_id');
+        $vehicleIds = array_values(array_filter(
+            $candidateResourceIds,
+            fn (int $resourceId): bool => strtolower((string) $candidateResources->get($resourceId)?->type) === 'vehicle',
+        ));
+        $facilityIds = array_values(array_filter(
+            $candidateResourceIds,
+            fn (int $resourceId): bool => strtolower((string) $candidateResources->get($resourceId)?->type) === 'facility',
+        ));
+        $vehicleRates = [];
+        foreach ($vehicleIds as $index => $resourceId) {
+            $vehicleRates[$resourceId] = [
+                'price_per_hour' => $originalVehicles->get($index)?->pivot?->price_per_hour,
+            ];
         }
+        $facilityRates = [];
+        foreach ($facilityIds as $index => $resourceId) {
+            $facilityRates[$resourceId] = [
+                'price_per_day' => $originalFacilities->get($index)?->pivot?->price_per_day,
+            ];
+        }
+        $booking->vehicles()->sync($vehicleRates);
+        $booking->facilities()->sync($facilityRates);
+        $primaryType = strtolower((string) $booking->resource?->type);
+        $primaryResourceId = collect($candidateResourceIds)
+            ->first(fn (int $resourceId): bool => strtolower((string) $candidateResources->get($resourceId)?->type) === $primaryType)
+            ?? $candidateResourceIds[0];
 
         $updates = [
-            'resource_id' => $candidate['resource_ids'][0],
+            'resource_id' => $primaryResourceId,
             'start_date' => $candidate['start_date'],
             'end_date' => $candidate['end_date'],
             'start_time' => $candidate['start_time'],

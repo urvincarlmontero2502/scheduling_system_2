@@ -525,14 +525,10 @@ class PriorityEventPlanner
      */
     private function bookingSlot(BookingRequest $booking): array
     {
-        $resourceIds = $booking->vehicles
-            ->pluck('resource_id')
-            ->map(fn ($id) => (int) $id)
-            ->all();
+        $booking->loadMissing(['vehicles', 'facilities']);
+        $resourceIds = $booking->requestedResourceIds();
         if ($resourceIds === []) {
             $resourceIds = [(int) $booking->resource_id];
-        } elseif (! in_array((int) $booking->resource_id, $resourceIds, true)) {
-            $resourceIds[] = (int) $booking->resource_id;
         }
         sort($resourceIds);
 

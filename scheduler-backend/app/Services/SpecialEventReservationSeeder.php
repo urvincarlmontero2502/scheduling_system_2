@@ -134,8 +134,13 @@ class SpecialEventReservationSeeder
 
     private function hasBookingConflict(int $resourceId, string $day, int $templateId): bool
     {
-        $bookingIds = Schema::hasTable('booking_vehicles')
+        $vehicleBookingIds = Schema::hasTable('booking_vehicles')
             ? DB::table('booking_vehicles')
+                ->where('resource_id', $resourceId)
+                ->select('booking_id')
+            : null;
+        $facilityBookingIds = Schema::hasTable('booking_facilities')
+            ? DB::table('booking_facilities')
                 ->where('resource_id', $resourceId)
                 ->select('booking_id')
             : null;
@@ -151,10 +156,13 @@ class SpecialEventReservationSeeder
             ->where(function ($query) {
                 $query->whereNull('end_time')->orWhere('end_time', '>', '07:00:00');
             })
-            ->where(function ($query) use ($resourceId, $bookingIds) {
+            ->where(function ($query) use ($resourceId, $vehicleBookingIds, $facilityBookingIds) {
                 $query->where('resource_id', $resourceId);
-                if ($bookingIds !== null) {
-                    $query->orWhereIn('booking_id', $bookingIds);
+                if ($vehicleBookingIds !== null) {
+                    $query->orWhereIn('booking_id', $vehicleBookingIds);
+                }
+                if ($facilityBookingIds !== null) {
+                    $query->orWhereIn('booking_id', $facilityBookingIds);
                 }
             })
             ->where(function ($query) use ($templateId) {

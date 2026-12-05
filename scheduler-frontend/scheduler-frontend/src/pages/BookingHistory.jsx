@@ -267,13 +267,21 @@ export default function BookingHistory() {
       selectedResourceRecord?.type ||
       "",
   ).toLowerCase();
-  const isSelectedVehicle = selectedResourceType.includes("vehicle");
+  const primaryIsVehicle = selectedResourceType.includes("vehicle");
+  const hasSelectedVehicle =
+    (Array.isArray(selectedBooking?.vehicles) && selectedBooking.vehicles.length > 0) ||
+    primaryIsVehicle;
+  const hasSelectedFacility =
+    (Array.isArray(selectedBooking?.facilities) && selectedBooking.facilities.length > 0) ||
+    !primaryIsVehicle;
+  const isSelectedMixed = hasSelectedVehicle && hasSelectedFacility;
+  const isSelectedVehicle = hasSelectedVehicle;
   const selectedHourlyEstimate =
-    selectedBooking && isSelectedVehicle
+    selectedBooking && hasSelectedVehicle
       ? calculateBookingHourlyEstimate(selectedBooking)
       : null;
   const selectedVehicleEstimates =
-    selectedBooking && isSelectedVehicle
+    selectedBooking && hasSelectedVehicle
       ? (Array.isArray(selectedBooking.vehicles) && selectedBooking.vehicles.length
           ? selectedBooking.vehicles
           : [{
@@ -303,8 +311,14 @@ export default function BookingHistory() {
       ? selectedVehicleEstimates.reduce((total, { estimate }) => total + estimate.total, 0)
       : null;
   const selectedDailyEstimate =
-    selectedBooking && selectedResourceType.includes("facility")
+    selectedBooking && hasSelectedFacility
       ? calculateFacilityBookingEstimate(selectedBooking, resources)
+      : null;
+  const selectedCombinedEstimate =
+    isSelectedMixed &&
+    Number.isFinite(selectedTotalEstimate) &&
+    Number.isFinite(selectedDailyEstimate?.total)
+      ? selectedTotalEstimate + selectedDailyEstimate.total
       : null;
 
   function handleDelete(bookingId) {
@@ -1061,7 +1075,7 @@ export default function BookingHistory() {
                 <div className="mb-3 flex items-center justify-between gap-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Requested Resource</h3>
                   <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600">
-                    {isSelectedVehicle ? "Vehicle" : "Facility"}
+                    {isSelectedMixed ? "Mixed" : isSelectedVehicle ? "Vehicle" : "Facility"}
                   </span>
                 </div>
                 <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4">
@@ -1142,6 +1156,19 @@ export default function BookingHistory() {
                   </div>
                 </section>
               )}
+              {isSelectedMixed && (
+                <section className="border-b border-slate-100 pb-5">
+                  <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">Combined Cost Estimate</h3>
+                  <div className="flex items-center justify-between rounded-xl border border-blue-100 bg-blue-50/70 p-4 text-sm text-blue-900">
+                    <strong>Facility and vehicle total</strong>
+                    <strong>
+                      {selectedCombinedEstimate === null
+                        ? "For assessment"
+                        : formatResourcePrice(selectedCombinedEstimate)}
+                    </strong>
+                  </div>
+                </section>
+              )}
 
               <section className="border-b border-slate-100 pb-5">
                 <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">Requested Details</h3>
@@ -1198,7 +1225,7 @@ export default function BookingHistory() {
                       </div>
                     </div>
                   )}
-                  {!isSelectedVehicle && selectedBooking.attendees != null && selectedBooking.attendees !== "" && (
+                  {hasSelectedFacility && selectedBooking.attendees != null && selectedBooking.attendees !== "" && (
                     <div className="flex items-start gap-3">
                       <User size={17} className="mt-0.5 shrink-0 text-slate-400" />
                       <div>

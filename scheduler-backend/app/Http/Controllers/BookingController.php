@@ -115,11 +115,14 @@ class BookingController extends Controller
                 $displayName = $b->full_name ?: ($ownerName ?: '—');
                 $vehicles = $this->formatVehicles($b);
                 $facilities = $this->formatFacilities($b);
-                $resourceType = $b->vehicles->isNotEmpty()
-                    || strtolower((string) $b->resource?->type) === 'vehicle'
-                        ? 'vehicle'
-                        : 'facility';
-                $bookingResources = $resourceType === 'vehicle' ? $vehicles : $facilities;
+                $resourceType = strtolower((string) $b->resource?->type) === 'vehicle'
+                    ? 'vehicle'
+                    : 'facility';
+                $bookingResources = collect($facilities)
+                    ->concat($vehicles)
+                    ->sortBy(fn (array $resource) => (int) $resource['resource_id'] === (int) $b->resource_id ? 0 : 1)
+                    ->values()
+                    ->all();
                 $priorityCategory = $b->priorityCategory;
                 if (! $priorityCategory || $priorityCategory->applies_to !== $resourceType) {
                     $priorityCategory = $fallbackCategories->get($resourceType);
@@ -229,7 +232,11 @@ class BookingController extends Controller
                 : '—';
             $vehicles = $this->formatVehicles($booking);
             $facilities = $this->formatFacilities($booking);
-            $bookingResources = $vehicles !== [] ? $vehicles : $facilities;
+            $bookingResources = collect($facilities)
+                ->concat($vehicles)
+                ->sortBy(fn (array $resource) => (int) $resource['resource_id'] === (int) $booking->resource_id ? 0 : 1)
+                ->values()
+                ->all();
 
             return [
                 'id' => $booking->booking_id,
@@ -296,7 +303,11 @@ class BookingController extends Controller
             $isRedacted = ! $canViewDetails;
             $vehicles = $this->formatVehicles($booking);
             $facilities = $this->formatFacilities($booking);
-            $bookingResources = $vehicles !== [] ? $vehicles : $facilities;
+            $bookingResources = collect($facilities)
+                ->concat($vehicles)
+                ->sortBy(fn (array $resource) => (int) $resource['resource_id'] === (int) $booking->resource_id ? 0 : 1)
+                ->values()
+                ->all();
             $resourceNames = $bookingResources !== []
                 ? array_column($bookingResources, 'name')
                 : [$booking->resource?->name ?? 'Unknown Resource'];
@@ -422,10 +433,8 @@ class BookingController extends Controller
 
         $booking->restore();
 
-        $resourceName = implode(', ', array_column(
-            $this->formatVehicles($booking),
-            'name'
-        )) ?: ($booking->resource?->name ?? 'Unknown Resource');
+        $resourceName = $booking->requestedResources()->pluck('name')->implode(', ')
+            ?: ($booking->resource?->name ?? 'Unknown Resource');
         app(ActivityLogger::class)->record(
             $user,
             'booking.restored',
@@ -700,14 +709,6 @@ class BookingController extends Controller
             $resource = $selectedResources->first();
 
             $resourceType = strtolower((string) $resource?->type);
-            if (isset($validated['resource_ids']) && $selectedResources->contains(
-                fn ($selectedResource) => strtolower((string) $selectedResource->type) !== $resourceType
-            )) {
-                throw ValidationException::withMessages([
-                    'resource_ids' => ['Facilities and vehicles must be booked separately.'],
-                ]);
-            }
-
             $this->validatePriorityCategoryAppliesToResources($category, $selectedResources);
 
             // --- Capacity Matching ---
@@ -856,15 +857,6 @@ class BookingController extends Controller
                     $priorityTier = (int) $category->tier;
 
                     $resourceType = strtolower((string) $resource?->type);
-                    if (isset($validated['resource_ids']) && $selectedResources->contains(
-                        fn ($selectedResource) => strtolower((string) $selectedResource->type) !== $resourceType
-                    )) {
-                        return ['response' => response()->json([
-                            'message' => 'Facilities and vehicles must be booked separately.',
-                            'errors' => ['resource_ids' => ['Facilities and vehicles must be booked separately.']],
-                        ], 422)];
-                    }
-
                     $this->validatePriorityCategoryAppliesToResources($category, $selectedResources);
 
                     $maintenanceResources = $selectedResources
@@ -942,17 +934,20 @@ class BookingController extends Controller
                             'priority_decision' => $decision,
                         ]);
 
-                        if (strtolower($resource->type) === 'vehicle') {
-                            $vehicleRates = $selectedResources->mapWithKeys(fn ($vehicle) => [
+                        $vehicleRates = $selectedResources
+                            ->filter(fn ($selectedResource) => strtolower($selectedResource->type) === 'vehicle')
+                            ->mapWithKeys(fn ($vehicle) => [
                                 $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
-                            ])->all();
-                            $booking->vehicles()->sync($vehicleRates);
-                        } else {
-                            $facilityRates = $selectedResources->mapWithKeys(fn ($facility) => [
+                            ])
+                            ->all();
+                        $facilityRates = $selectedResources
+                            ->filter(fn ($selectedResource) => strtolower($selectedResource->type) === 'facility')
+                            ->mapWithKeys(fn ($facility) => [
                                 $facility->resource_id => ['price_per_day' => $facility->price_per_day],
-                            ])->all();
-                            $booking->facilities()->sync($facilityRates);
-                        }
+                            ])
+                            ->all();
+                        $booking->vehicles()->sync($vehicleRates);
+                        $booking->facilities()->sync($facilityRates);
 
                         $referenceId = 'JBG-'.date('Y').'-'.str_pad($booking->booking_id, 4, '0', STR_PAD_LEFT);
                         $booking->update(['reference_id' => $referenceId]);
@@ -1313,9 +1308,8 @@ class BookingController extends Controller
         PriorityCategory $category,
         iterable $resources,
     ): void {
-        $isVehicleBooking = collect($resources)->contains(
-            fn (Resource $resource): bool => strtolower($resource->type) === 'vehicle'
-        );
+        $primaryResource = collect($resources)->first();
+        $isVehicleBooking = strtolower((string) $primaryResource?->type) === 'vehicle';
         $bookingType = $isVehicleBooking ? 'vehicle' : 'facility';
 
         if ($category->applies_to !== $bookingType) {
@@ -1585,10 +1579,8 @@ class BookingController extends Controller
             }
 
             $booking->loadMissing(['vehicles', 'facilities']);
-            $resourceName = implode(', ', array_column(
-                $this->formatVehicles($booking),
-                'name'
-            )) ?: ($booking->resource?->name ?? 'Unknown Resource');
+            $resourceName = $booking->requestedResources()->pluck('name')->implode(', ')
+                ?: ($booking->resource?->name ?? 'Unknown Resource');
             $bookingSummary = [
                 'status' => $booking->status,
                 'resource_name' => $resourceName,
@@ -2079,6 +2071,8 @@ class BookingController extends Controller
         return BookingRequest::where(function ($query) use ($resourceId) {
             $query->where('resource_id', $resourceId)
                 ->orWhereHas('vehicles', fn ($vehicles) => $vehicles
+                    ->where('resources.resource_id', $resourceId))
+                ->orWhereHas('facilities', fn ($facilities) => $facilities
                     ->where('resources.resource_id', $resourceId));
         });
     }

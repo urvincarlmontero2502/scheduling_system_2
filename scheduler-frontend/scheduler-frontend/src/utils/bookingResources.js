@@ -1,11 +1,10 @@
 export function getBookingResourceNames(booking = {}) {
   const names = Array.isArray(booking.resource_names) && booking.resource_names.length
     ? booking.resource_names
-    : Array.isArray(booking.facilities) && booking.facilities.length
-      ? booking.facilities.map((facility) => facility.name || facility.resource_name)
-      : Array.isArray(booking.vehicles)
-        ? booking.vehicles.map((vehicle) => vehicle.name || vehicle.resource_name)
-        : [];
+    : [
+        ...(Array.isArray(booking.facilities) ? booking.facilities : []),
+        ...(Array.isArray(booking.vehicles) ? booking.vehicles : []),
+      ].map((resource) => resource.name || resource.resource_name);
   const validNames = names.filter(Boolean);
   if (validNames.length) return validNames;
 

@@ -94,7 +94,6 @@ export default function FacilityBookingModal({
   selectedFacility,
   availableFacilities = [],
   availableVehicles = [],
-  onAddVehicle,
 }) {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === "admin";
@@ -112,6 +111,7 @@ export default function FacilityBookingModal({
     email: "",
     address: "",
     attendees: "",
+    destination: "",
     start_time_changed: false,
   });
   const [priorityCategories, setPriorityCategories] = useState([]);
@@ -131,6 +131,7 @@ export default function FacilityBookingModal({
   const [submitError, setSubmitError] = useState(null);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
   const [selectedFacilities, setSelectedFacilities] = useState([]);
+  const [selectedVehicles, setSelectedVehicles] = useState([]);
   const [showFacilityPicker, setShowFacilityPicker] = useState(false);
   const [facilityToAdd, setFacilityToAdd] = useState("");
   const [showVehiclePicker, setShowVehiclePicker] = useState(false);
@@ -327,7 +328,11 @@ export default function FacilityBookingModal({
 
   useEffect(() => {
     if (!isOpen || !selectedFacility) {
-      if (!isOpen) setSelectedFacilities([]);
+      if (!isOpen) {
+        setSelectedFacilities([]);
+        setSelectedVehicles([]);
+        setFormData((current) => ({ ...current, destination: "" }));
+      }
       return;
     }
 
@@ -421,6 +426,10 @@ export default function FacilityBookingModal({
   const selectedFacilityIds = facilitiesInRequest.map(
     (facility) => facility.resource_id || facility.id,
   );
+  const selectedVehicleIds = selectedVehicles.map(
+    (vehicle) => vehicle.resource_id || vehicle.id,
+  );
+  const selectedResourceIds = [...selectedFacilityIds, ...selectedVehicleIds];
 
   bookings.forEach((b) => {
     const isApproved = isApprovedStatus(b.status);
@@ -478,12 +487,12 @@ export default function FacilityBookingModal({
     formData.end_time,
     true,
   );
-  const findFacilityConflict = (facility) => {
+  const findResourceConflict = (resource) => {
     if (!formData.start_date || !formData.end_date) return null;
-    const facilityId = facility.resource_id || facility.id;
-    const bufferMinutes = Math.max(0, Number(facility.buffer_minutes ?? 30));
+    const resourceId = resource.resource_id || resource.id;
+    const bufferMinutes = Math.max(0, Number(resource.buffer_minutes ?? 30));
     return bookings.find((booking) => {
-      if (!isApprovedStatus(booking.status) || !isMatch(booking, facilityId)) {
+      if (!isApprovedStatus(booking.status) || !isMatch(booking, resourceId)) {
         return false;
       }
       const bookingStart = toDateTimeMins(booking.start_date, booking.start_time);
@@ -505,10 +514,11 @@ export default function FacilityBookingModal({
       );
     });
   };
-  const conflictFacility = facilitiesInRequest.find(findFacilityConflict);
+  const conflictFacility = facilitiesInRequest.find(findResourceConflict);
   const conflict = conflictFacility
-    ? findFacilityConflict(conflictFacility)
+    ? findResourceConflict(conflictFacility)
     : null;
+  const conflictVehicle = selectedVehicles.find(findResourceConflict);
   const BUFFER_MINUTES = Math.max(
     0,
     Number(conflictFacility?.buffer_minutes ?? selectedFacility.buffer_minutes ?? 30),
@@ -529,7 +539,7 @@ export default function FacilityBookingModal({
       facility.type?.toLowerCase() === "facility" &&
       String(facility.status || "").toLowerCase() !== "maintenance" &&
       !selectedFacilityIds.some((id) => String(id) === String(facilityId)) &&
-      !findFacilityConflict(facility) &&
+      !findResourceConflict(facility) &&
       !hasAttendeeCapacityConflict(facility)
     );
   });
@@ -538,7 +548,11 @@ export default function FacilityBookingModal({
       (vehicle) =>
         (vehicle.resource_id || vehicle.id) != null &&
         vehicle.type?.toLowerCase() === "vehicle" &&
-        String(vehicle.status || "").toLowerCase() !== "maintenance",
+        String(vehicle.status || "").toLowerCase() !== "maintenance" &&
+        !selectedVehicleIds.some(
+          (id) => String(id) === String(vehicle.resource_id || vehicle.id),
+        ) &&
+        !findResourceConflict(vehicle),
     )
     .sort((left, right) =>
       String(left.name || "").localeCompare(String(right.name || "")),
@@ -1004,8 +1018,10 @@ export default function FacilityBookingModal({
     formData.cell_number.length === 11 &&
     formData.email &&
     formData.address.trim() &&
+    (!selectedVehicles.length || formData.destination.trim()) &&
     (!isSuperAdmin || specialEventOverrideReason.trim()) &&
-    !capacityConflictFacility;
+    !capacityConflictFacility &&
+    !conflictVehicle;
 
   const handleAddFacility = (id) => {
     const facility = availableFacilitiesForSelection.find(
@@ -1024,21 +1040,9 @@ export default function FacilityBookingModal({
     );
     if (!vehicle) return;
 
+    setSelectedVehicles((current) => [...current, vehicle]);
     setVehicleToAdd("");
     setShowVehiclePicker(false);
-    onAddVehicle?.(vehicle, {
-      start_date: formData.start_date,
-      end_date: formData.end_date,
-      start_time: formData.start_time,
-      end_time: formData.end_time,
-      activity_title: formData.activity_title,
-      first_name: formData.first_name,
-      middle_name: formData.middle_name,
-      last_name: formData.last_name,
-      cell_number: formData.cell_number,
-      email: formData.email,
-      address: formData.address,
-    });
   };
 
   const handleRemoveFacility = (id) => {
@@ -1046,6 +1050,14 @@ export default function FacilityBookingModal({
       current.filter(
         (facility) =>
           String(facility.resource_id || facility.id) !== String(id),
+      ),
+    );
+  };
+
+  const handleRemoveVehicle = (id) => {
+    setSelectedVehicles((current) =>
+      current.filter(
+        (vehicle) => String(vehicle.resource_id || vehicle.id) !== String(id),
       ),
     );
   };
@@ -1074,7 +1086,7 @@ export default function FacilityBookingModal({
 
     const fields = {
       resource_id: selectedFacility.resource_id || selectedFacility.id,
-      resource_ids: selectedFacilityIds,
+      resource_ids: selectedResourceIds,
       priority_category_id: formData.priority_category_id,
       activity_title: formData.activity_title.trim(),
       start_date: formatLocalDate(formData.start_date),
@@ -1085,6 +1097,7 @@ export default function FacilityBookingModal({
       cell_number: formData.cell_number,
       email: formData.email,
       address: formData.address,
+      destination: formData.destination.trim(),
       attendees: formData.attendees ? Number(formData.attendees) : "",
       ...(isSuperAdmin
         ? { special_event_override_reason: specialEventOverrideReason.trim() }
@@ -1333,6 +1346,43 @@ export default function FacilityBookingModal({
                     ))}
                   </select>
                 )}
+                {selectedVehicles.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h4 className="text-[11px] font-semibold text-ink">
+                      Selected Vehicles
+                    </h4>
+                    {selectedVehicles.map((vehicle) => {
+                      const vehicleId = vehicle.resource_id || vehicle.id;
+                      return (
+                        <div
+                          key={vehicleId}
+                          className="flex items-center justify-between gap-2 rounded-md border border-line bg-white px-2.5 py-2 text-[12px]"
+                        >
+                          <span className="min-w-0 truncate font-medium text-ink">
+                            {vehicle.name}
+                            <span className="ml-1.5 text-[10px] font-normal text-steel">
+                              {formatResourcePrice(vehicle.price_per_hour)} / hour
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${vehicle.name}`}
+                            onClick={() => handleRemoveVehicle(vehicleId)}
+                            className="flex shrink-0 items-center gap-1 text-[11px] text-rose-600 hover:text-rose-800"
+                          >
+                            <Trash2 size={12} />
+                            Remove
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {conflictVehicle && (
+                      <p className="text-[10.5px] text-rose-600">
+                        {conflictVehicle.name} is unavailable for the selected schedule.
+                      </p>
+                    )}
+                  </div>
+                )}
                 {!formData.start_date || !formData.end_date ? (
                   <p className="text-[10.5px] text-steel">
                     Choose dates to see facilities available for this schedule.
@@ -1565,6 +1615,22 @@ export default function FacilityBookingModal({
                     className="w-full rounded-md border border-line px-3 py-1.5 text-[12.5px] outline-none focus:border-brand"
                   />
                 </div>
+                {selectedVehicles.length > 0 && (
+                  <div className="col-span-2">
+                    <label className="mb-1 flex items-center gap-1.5 text-[12px] font-medium text-ink">
+                      <MapPin size={13} className="text-brand" />
+                      Vehicle Destination <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Where will the vehicle travel?"
+                      value={formData.destination}
+                      onChange={(e) => update("destination", e.target.value)}
+                      className="w-full rounded-md border border-line px-3 py-1.5 text-[12.5px] outline-none focus:border-brand"
+                    />
+                  </div>
+                )}
               </div>
               {/* Attendees */}
               <div>
