@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { getTodayDateInManila } from "../utils/bookingDates";
 import { findAvailableAlternativeResources } from "../utils/bookingAlternatives";
 import { getBookingResourceIds } from "../utils/bookingResources";
+import { getVehicleTimeSuggestions } from "../utils/vehicleTimeSuggestions";
 import { isSpecialEvent } from "../utils/specialEvents";
 import {
   calculateHourlyRentalEstimate,
@@ -485,6 +486,17 @@ export default function VehicleBookingModal({
       booking: findVehicleConflict(vehicle, "approved"),
     }))
     .filter(({ booking }) => booking);
+  const conflictTimeSuggestions =
+    approvedVehicleConflicts.length > 0
+      ? getVehicleTimeSuggestions({
+          bookings,
+          vehicles: vehiclesInRequest,
+          startDate: formData.start_date,
+          endDate: formData.end_date,
+          startTime: formData.start_time,
+          endTime: formData.end_time,
+        })
+      : [];
   const alternativeVehicles =
     approvedVehicleConflicts.length > 0 || submitAlternatives.length > 0
       ? findAvailableAlternativeResources({
@@ -1507,6 +1519,44 @@ export default function VehicleBookingModal({
                   </div>
                 </div>
               )}
+            {approvedVehicleConflicts.length > 0 && !submitRecommendations.length && (
+              <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
+                <div className="rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2.5">
+                  <p className="text-[10.5px] font-semibold text-ink">
+                    Suggested dates and times
+                  </p>
+                  {conflictTimeSuggestions.length > 0 ? (
+                    <>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {conflictTimeSuggestions.map((slot) => (
+                          <button
+                            key={`${slot.start_time}-${slot.end_time}`}
+                            type="button"
+                            onClick={() =>
+                              submitRecommendation({
+                                ...slot,
+                                resource: selectedVehicle,
+                              })
+                            }
+                            className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-100"
+                          >
+                            {slot.label}: {formatSlotLabel(slot.start_time, slot.end_time)}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="mt-1 text-[10px] text-steel">
+                        Select a suggestion to update the booking dates and times.
+                        Availability is rechecked when you submit.
+                      </p>
+                    </>
+                  ) : (
+                    <p className="mt-0.5 text-[10px] text-steel">
+                      No alternative date and time was found within the next year.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
             {suggestedSlots.length > 0 && (
               <div className="mr-auto mb-2 w-full sm:mb-0 sm:w-auto sm:max-w-[70%]">
                 <p className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-ink">
