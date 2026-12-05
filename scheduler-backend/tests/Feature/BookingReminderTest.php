@@ -72,6 +72,7 @@ class BookingReminderTest extends TestCase
             $table->unsignedBigInteger('booking_id');
             $table->unsignedBigInteger('resource_id');
             $table->decimal('price_per_hour', 10, 2)->nullable();
+            $table->unsignedInteger('duration_minutes')->nullable();
             $table->primary(['booking_id', 'resource_id']);
         });
         Schema::create('booking_facilities', function (Blueprint $table) {

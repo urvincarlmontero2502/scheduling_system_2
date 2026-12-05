@@ -76,7 +76,7 @@
         </tr>
         @foreach($soa['charges'] as $charge)
             <tr>
-                <td>{{ $soa['charge_title'] }} — {{ $charge['resource_name'] }}@if($soa['duration']) ({{ $soa['duration'] }})@endif</td>
+                <td>{{ $soa['charge_title'] }} — {{ $charge['resource_name'] }}@if($charge['duration_label'] ?? false) ({{ $charge['duration_label'] }})@endif</td>
                 <td>{{ $charge['quantity_label'] }}</td>
                 <td>{{ $charge['rate'] === null ? 'For assessment' : '₱'.number_format($charge['rate'], 2) }}</td>
                 <td>{{ $charge['amount_formatted'] ?? 'For assessment' }}</td>

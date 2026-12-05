@@ -66,6 +66,31 @@ export function calculateBookingHourlyEstimate(booking) {
   );
 }
 
+export function calculateVehicleBookingEstimate(booking, vehicle) {
+  const rate =
+    vehicle?.price_per_hour ??
+    vehicle?.pivot?.price_per_hour ??
+    (String(vehicle?.resource_id) === String(booking?.resource_id)
+      ? booking?.price_per_hour
+      : null);
+  const durationMinutes =
+    vehicle?.duration_minutes ?? vehicle?.pivot?.duration_minutes;
+
+  if (Number.isFinite(Number(durationMinutes)) && Number(durationMinutes) > 0) {
+    return calculateHourlyRentalEstimate(0, Number(durationMinutes), rate);
+  }
+
+  return calculateHourlyRentalEstimate(
+    dateTimeToMinutes(booking?.start_date, booking?.start_time),
+    dateTimeToMinutes(
+      booking?.end_date || booking?.start_date,
+      booking?.end_time,
+      true,
+    ),
+    rate,
+  );
+}
+
 export function calculateDailyBookingEstimate(startDate, endDate, rate) {
   const start = Date.parse(`${String(startDate || "").split("T")[0]}T00:00:00Z`);
   const end = Date.parse(`${String(endDate || "").split("T")[0]}T00:00:00Z`);

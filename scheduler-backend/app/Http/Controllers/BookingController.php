@@ -569,6 +569,19 @@ class BookingController extends Controller
 
                 'resource_ids' => ['nullable', 'array', 'min:1'],
                 'resource_ids.*' => ['required', 'integer', 'distinct', 'exists:resources,resource_id'],
+                'vehicle_durations' => ['nullable', 'array'],
+                'vehicle_durations.*.resource_id' => [
+                    'required',
+                    'integer',
+                    'distinct',
+                    'exists:resources,resource_id',
+                ],
+                'vehicle_durations.*.duration_minutes' => [
+                    'required',
+                    'integer',
+                    'min:1',
+                    'max:525600',
+                ],
 
                 'full_name' => [
                     'nullable',
@@ -709,6 +722,44 @@ class BookingController extends Controller
             $resource = $selectedResources->first();
 
             $resourceType = strtolower((string) $resource?->type);
+            $selectedVehicleIds = $selectedResources
+                ->filter(fn (Resource $selectedResource) => strtolower($selectedResource->type) === 'vehicle')
+                ->pluck('resource_id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+            $vehicleDurations = collect($validated['vehicle_durations'] ?? []);
+            $invalidVehicleDuration = $vehicleDurations->contains(
+                fn (array $duration): bool => ! in_array((int) $duration['resource_id'], $selectedVehicleIds, true)
+            );
+            if ($invalidVehicleDuration) {
+                throw ValidationException::withMessages([
+                    'vehicle_durations' => ['Rental durations can only be set for selected vehicles.'],
+                ]);
+            }
+
+            if ($vehicleDurations->isNotEmpty()) {
+                $slotStart = Carbon::parse(
+                    $validated['start_date'].' '.($validated['start_time'] ?? '00:00:00')
+                );
+                $slotEnd = isset($validated['end_time'])
+                    ? Carbon::parse($validated['end_date'].' '.$validated['end_time'])
+                    : Carbon::parse($validated['end_date'])->endOfDay();
+                $slotDurationMinutes = max(
+                    0,
+                    (int) floor(($slotEnd->getTimestamp() - $slotStart->getTimestamp()) / 60)
+                );
+
+                if ($vehicleDurations->contains(
+                    fn (array $duration): bool => (int) $duration['duration_minutes'] > $slotDurationMinutes
+                )) {
+                    throw ValidationException::withMessages([
+                        'vehicle_durations' => ['A vehicle rental duration cannot exceed the booking time range.'],
+                    ]);
+                }
+            }
+            $vehicleDurationsById = $vehicleDurations->mapWithKeys(fn (array $duration): array => [
+                (int) $duration['resource_id'] => (int) $duration['duration_minutes'],
+            ]);
             $this->validatePriorityCategoryAppliesToResources($category, $selectedResources);
 
             // --- Capacity Matching ---
@@ -832,7 +883,8 @@ class BookingController extends Controller
                     $category,
                     $priorityService,
                     $decisionService,
-                    $decisionWindowSeconds
+                    $decisionWindowSeconds,
+                    $vehicleDurationsById
                 ) {
                     $lockedResources = Resource::whereIn('resource_id', $resourceIds)
                         ->orderBy('resource_id')
@@ -904,7 +956,8 @@ class BookingController extends Controller
                         $priorityTier,
                         $priorityService,
                         $selectedResources,
-                        $resource
+                        $resource,
+                        $vehicleDurationsById
                     ): BookingRequest {
                         $booking = BookingRequest::create([
                             'user_id' => $user->user_id,
@@ -937,7 +990,10 @@ class BookingController extends Controller
                         $vehicleRates = $selectedResources
                             ->filter(fn ($selectedResource) => strtolower($selectedResource->type) === 'vehicle')
                             ->mapWithKeys(fn ($vehicle) => [
-                                $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
+                                $vehicle->resource_id => [
+                                    'price_per_hour' => $vehicle->price_per_hour,
+                                    'duration_minutes' => $vehicleDurationsById->get((int) $vehicle->resource_id),
+                                ],
                             ])
                             ->all();
                         $facilityRates = $selectedResources
@@ -1629,6 +1685,7 @@ class BookingController extends Controller
                     ?? ((int) $vehicle->resource_id === (int) $booking->resource_id
                         ? $booking->price_per_hour
                         : $vehicle->price_per_hour),
+                'duration_minutes' => $vehicle->pivot?->duration_minutes,
                 'buffer_minutes' => $vehicle->buffer_minutes ?? 30,
                 'image_url' => $vehicle->image
                     ? Storage::disk('assets')->url($vehicle->image)

@@ -106,7 +106,7 @@ class BookingRequest extends Model
             'booking_id',
             'resource_id'
         )
-            ->withPivot('price_per_hour')
+            ->withPivot('price_per_hour', 'duration_minutes')
             ->withTrashed();
     }
 

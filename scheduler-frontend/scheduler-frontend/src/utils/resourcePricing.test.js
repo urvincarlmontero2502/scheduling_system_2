@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   calculateDailyBookingEstimate,
   calculateFacilityBookingEstimate,
+  calculateVehicleBookingEstimate,
 } from "./resourcePricing.js";
 
 test("calculates a facility estimate using inclusive booked days", () => {
@@ -82,4 +83,27 @@ test("does not report an incomplete multi-facility total", () => {
     { name: "Municipal Hall", dailyRate: 125, total: 250 },
     { name: "Conference Room", dailyRate: null, total: null },
   ]);
+});
+
+test("uses a saved vehicle duration instead of the full booking time range", () => {
+  assert.deepEqual(
+    calculateVehicleBookingEstimate(
+      {
+        start_date: "2026-11-19",
+        end_date: "2026-11-19",
+        start_time: "08:00",
+        end_time: "17:00",
+      },
+      {
+        resource_id: 7,
+        price_per_hour: 600,
+        duration_minutes: 90,
+      },
+    ),
+    {
+      durationMinutes: 90,
+      billableHours: 2,
+      total: 1200,
+    },
+  );
 });

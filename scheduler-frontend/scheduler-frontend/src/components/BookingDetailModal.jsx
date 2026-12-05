@@ -6,6 +6,7 @@ import * as api from "../api/endpoints";
 import {
   calculateFacilityBookingEstimate,
   calculateBookingHourlyEstimate,
+  calculateVehicleBookingEstimate,
   formatRentalDuration,
   formatResourcePrice,
 } from "../utils/resourcePricing";
@@ -178,8 +179,8 @@ export default function BookingDetailModal({
     return {
       vehicle,
       rate: hourlyRate,
-      estimate: calculateBookingHourlyEstimate({
-        ...booking,
+      estimate: calculateVehicleBookingEstimate(booking, {
+        ...vehicle,
         price_per_hour: hourlyRate,
       }),
     };
@@ -262,10 +263,8 @@ export default function BookingDetailModal({
         ? totalVehicleEstimate
         : dailyEstimate?.total;
     const hasAmount = Number.isFinite(amount);
-    const vehicleChargeBasis = `${formatRentalDuration(hourlyEstimate?.durationMinutes || 0)}; ${
-            hourlyEstimate?.billableHours ?? "—"
-          } billable hours. ${vehicleHourlyEstimates.map(({ vehicle, rate, estimate }) =>
-            `${vehicle.name}: ${formatResourcePrice(rate)} per hour, ${estimate?.total == null ? "for assessment" : formatResourcePrice(estimate.total)}`
+    const vehicleChargeBasis = `${vehicleHourlyEstimates.map(({ vehicle, rate, estimate }) =>
+            `${vehicle.name}: ${formatResourcePrice(rate)} per hour for ${formatRentalDuration(estimate?.durationMinutes || 0)}, ${estimate?.total == null ? "for assessment" : formatResourcePrice(estimate.total)}`
           ).join("; ")}`;
     const facilityChargeBasis = `${dailyEstimate?.billableDays ?? "—"} booked calendar days. ${dailyEstimate?.resourceEstimates.map(({ name, dailyRate, total }) =>
             `${name}: ${dailyRate == null ? "rate to be assessed" : `${formatResourcePrice(dailyRate)} per day`}, ${total == null ? "for assessment" : formatResourcePrice(total)}`
@@ -463,14 +462,9 @@ export default function BookingDetailModal({
                     <strong>{vehicle.name}:</strong>{" "}
                     {estimate?.total == null
                       ? "Rate to be assessed"
-                      : `${formatResourcePrice(estimate.total)} (${formatResourcePrice(rate)} / hour)`}
+                      : `${formatResourcePrice(estimate.total)} (${formatResourcePrice(rate)} / hour; ${formatRentalDuration(estimate.durationMinutes)})`}
                   </p>
                 ))}
-                <p>
-                  <strong>Duration:</strong>{" "}
-                  {formatRentalDuration(hourlyEstimate.durationMinutes)} ·{" "}
-                  {hourlyEstimate.billableHours} billable hours (partial hours round up)
-                </p>
                 <p className="mt-1 flex items-center justify-between border-t border-blue-100 pt-2">
                   <strong>Estimated total</strong>
                   <strong>

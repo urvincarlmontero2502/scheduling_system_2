@@ -6,6 +6,16 @@ export function createBookingFormData(fields) {
     if (value === "" || value === null || value === undefined) continue;
     if (Array.isArray(value)) {
       value.forEach((item, index) => {
+        if (item && typeof item === "object") {
+          for (const [nestedKey, nestedValue] of Object.entries(item)) {
+            if (nestedValue === "" || nestedValue == null) continue;
+            formData.append(
+              `${key}[${index}][${nestedKey}]`,
+              String(nestedValue),
+            );
+          }
+          return;
+        }
         formData.append(`${key}[${index}]`, String(item));
       });
       continue;

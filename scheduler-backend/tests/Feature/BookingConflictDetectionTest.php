@@ -483,6 +483,7 @@ class BookingConflictDetectionTest extends TestCase
             $table->unsignedBigInteger('booking_id');
             $table->unsignedBigInteger('resource_id');
             $table->decimal('price_per_hour', 10, 2)->nullable();
+            $table->unsignedInteger('duration_minutes')->nullable();
             $table->primary(['booking_id', 'resource_id']);
         });
         Schema::create('booking_facilities', function (Blueprint $table) {
@@ -2900,6 +2901,10 @@ class BookingConflictDetectionTest extends TestCase
         ]);
         $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
         $payload['resource_ids'] = [$this->resource->resource_id, $vehicle->resource_id];
+        $payload['vehicle_durations'] = [[
+            'resource_id' => $vehicle->resource_id,
+            'duration_minutes' => 90,
+        ]];
         $payload['destination'] = 'Municipal health center';
 
         $response = $this->postJson('/api/bookings', $payload)
@@ -2918,6 +2923,7 @@ class BookingConflictDetectionTest extends TestCase
             'booking_id' => $bookingId,
             'resource_id' => $vehicle->resource_id,
             'price_per_hour' => 250,
+            'duration_minutes' => 90,
         ]);
 
         $this->getJson('/api/bookings')
@@ -2935,11 +2941,33 @@ class BookingConflictDetectionTest extends TestCase
             BookingRequest::with(['resource', 'vehicles', 'facilities'])->findOrFail($bookingId)
         );
         $this->assertSame('Mixed', $soa['resource_type']);
-        $this->assertSame(950.0, $soa['amount']);
+        $this->assertSame(700.0, $soa['amount']);
         $this->assertSame(
             ['Barangay Conference Room', 'Ambulance #1'],
             $soa['resource_names']
         );
+        $this->assertSame('1h 30m', $soa['charges'][1]['duration_label']);
+    }
+
+    public function test_vehicle_rental_duration_cannot_exceed_the_booking_time_range(): void
+    {
+        $vehicle = Resource::create([
+            'name' => 'Ambulance #3',
+            'type' => 'vehicle',
+            'status' => 'available',
+        ]);
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '11:00');
+        $payload['resource_ids'] = [$this->resource->resource_id, $vehicle->resource_id];
+        $payload['vehicle_durations'] = [[
+            'resource_id' => $vehicle->resource_id,
+            'duration_minutes' => 181,
+        ]];
+
+        $this->postJson('/api/bookings', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['vehicle_durations']);
+
+        $this->assertDatabaseCount('booking_request', 0);
     }
 
     public function test_mixed_booking_is_rejected_when_the_vehicle_is_unavailable(): void
