@@ -84,6 +84,7 @@ class BookingController extends Controller
                 'resource',
                 'user',
                 'vehicles',
+                'facilities',
                 'priorityCategory',
                 'priorityAudits',
             ]);
@@ -113,10 +114,12 @@ class BookingController extends Controller
                 $ownerName = $b->user?->full_name;
                 $displayName = $b->full_name ?: ($ownerName ?: '—');
                 $vehicles = $this->formatVehicles($b);
+                $facilities = $this->formatFacilities($b);
                 $resourceType = $b->vehicles->isNotEmpty()
                     || strtolower((string) $b->resource?->type) === 'vehicle'
                         ? 'vehicle'
                         : 'facility';
+                $bookingResources = $resourceType === 'vehicle' ? $vehicles : $facilities;
                 $priorityCategory = $b->priorityCategory;
                 if (! $priorityCategory || $priorityCategory->applies_to !== $resourceType) {
                     $priorityCategory = $fallbackCategories->get($resourceType);
@@ -141,7 +144,7 @@ class BookingController extends Controller
                         'role' => $b->user->role,
                     ] : null,
                     'resource_id' => $b->resource_id,
-                    'resource_ids' => array_column($vehicles, 'resource_id'),
+                    'resource_ids' => array_column($bookingResources, 'resource_id'),
                     'resource' => $b->resource?->name ?? 'Unknown Resource',
                     'resource_type' => $b->resource?->type,
                     'price_per_day' => $b->price_per_day ?? $b->resource?->price_per_day,
@@ -149,7 +152,8 @@ class BookingController extends Controller
                     'buffer_minutes' => $b->resource?->buffer_minutes ?? 30,
                     'resource_image' => ($b->resource && $b->resource->image) ? Storage::disk('assets')->url($b->resource->image) : null,
                     'vehicles' => $vehicles,
-                    'resource_names' => array_column($vehicles, 'name'),
+                    'facilities' => $facilities,
+                    'resource_names' => array_column($bookingResources, 'name'),
                     'full_name' => $displayName,
                     'requester' => $displayName,
                     'barangay' => $b->user?->barangay ?? $b->user?->name ?? 'Poblacion',
@@ -211,7 +215,7 @@ class BookingController extends Controller
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
 
-        $query = BookingRequest::onlyTrashed()->with(['resource', 'user', 'vehicles']);
+        $query = BookingRequest::onlyTrashed()->with(['resource', 'user', 'vehicles', 'facilities']);
         if ($user->isBarangayAdmin()) {
             $query->whereHas('user', fn ($builder) => $builder->where('barangay', $user->barangay));
         } elseif (! $user->isAdmin()) {
@@ -224,6 +228,8 @@ class BookingController extends Controller
                 ? $booking->full_name
                 : '—';
             $vehicles = $this->formatVehicles($booking);
+            $facilities = $this->formatFacilities($booking);
+            $bookingResources = $vehicles !== [] ? $vehicles : $facilities;
 
             return [
                 'id' => $booking->booking_id,
@@ -236,10 +242,11 @@ class BookingController extends Controller
                     'role' => $booking->user->role,
                 ] : null,
                 'resource_id' => $booking->resource_id,
-                'resource_ids' => array_column($vehicles, 'resource_id'),
+                'resource_ids' => array_column($bookingResources, 'resource_id'),
                 'resource' => $booking->resource?->name ?? 'Unknown Resource',
                 'vehicles' => $vehicles,
-                'resource_names' => array_column($vehicles, 'name'),
+                'facilities' => $facilities,
+                'resource_names' => array_column($bookingResources, 'name'),
                 'full_name' => $displayName,
                 'requester' => $displayName,
                 'barangay' => $booking->user?->barangay ?? 'Poblacion',
@@ -266,7 +273,7 @@ class BookingController extends Controller
             app(BookingDecisionService::class)->resolveDueGroups();
         }
 
-        $bookings = BookingRequest::with(['resource', 'user', 'vehicles'])
+        $bookings = BookingRequest::with(['resource', 'user', 'vehicles', 'facilities'])
             ->where('status', '!=', 'processing')
             ->orderBy('start_date')
             ->orderBy('booking_id')
@@ -288,11 +295,13 @@ class BookingController extends Controller
                 || (int) $booking->user_id === (int) $viewer->user_id;
             $isRedacted = ! $canViewDetails;
             $vehicles = $this->formatVehicles($booking);
-            $resourceNames = $vehicles !== []
-                ? array_column($vehicles, 'name')
+            $facilities = $this->formatFacilities($booking);
+            $bookingResources = $vehicles !== [] ? $vehicles : $facilities;
+            $resourceNames = $bookingResources !== []
+                ? array_column($bookingResources, 'name')
                 : [$booking->resource?->name ?? 'Unknown Resource'];
-            $resourceIds = $vehicles !== []
-                ? array_column($vehicles, 'resource_id')
+            $resourceIds = $bookingResources !== []
+                ? array_column($bookingResources, 'resource_id')
                 : [$booking->resource_id];
             $barangay = $booking->user?->barangay
                 ?? ($isSpecialEvent ? 'Municipal' : null);
@@ -315,6 +324,16 @@ class BookingController extends Controller
                         $vehicles
                     )
                     : $vehicles,
+                'facilities' => $isRedacted
+                    ? array_map(
+                        fn ($facility) => [
+                            'resource_id' => $facility['resource_id'],
+                            'name' => $facility['name'],
+                            'type' => $facility['type'],
+                        ],
+                        $facilities
+                    )
+                    : $facilities,
                 'start_date' => Carbon::parse($booking->start_date)->toDateString(),
                 'end_date' => Carbon::parse($booking->end_date)->toDateString(),
                 'start_time' => $booking->start_time,
@@ -369,7 +388,7 @@ class BookingController extends Controller
             return response()->json(['message' => 'Forbidden.'], 403);
         }
 
-        $booking = BookingRequest::onlyTrashed()->with(['user', 'vehicles'])->find($id);
+        $booking = BookingRequest::onlyTrashed()->with(['user', 'vehicles', 'facilities'])->find($id);
         if (! $booking) {
             return response()->json(['message' => 'Removed booking not found.'], 404);
         }
@@ -680,11 +699,12 @@ class BookingController extends Controller
             );
             $resource = $selectedResources->first();
 
+            $resourceType = strtolower((string) $resource?->type);
             if (isset($validated['resource_ids']) && $selectedResources->contains(
-                fn ($selectedResource) => strtolower($selectedResource->type) !== 'vehicle'
+                fn ($selectedResource) => strtolower((string) $selectedResource->type) !== $resourceType
             )) {
                 throw ValidationException::withMessages([
-                    'resource_ids' => ['Only utility vehicles may be requested together.'],
+                    'resource_ids' => ['Facilities and vehicles must be booked separately.'],
                 ]);
             }
 
@@ -693,16 +713,17 @@ class BookingController extends Controller
             // --- Capacity Matching ---
             // If the user specified an attendee count, validate it against
             // the resource capacity (facilities only).
-            if (isset($validated['attendees']) && $resourceId) {
-                if ($resource && $resource->type === 'facility') {
-                    $facilityDetail = $resource->facilityDetails;
+            if (isset($validated['attendees']) && $resourceType === 'facility') {
+                foreach ($selectedResources as $selectedFacility) {
+                    $facilityDetail = $selectedFacility->facilityDetails;
                     $capacity = $facilityDetail ? $facilityDetail->capacity : null;
                     if ($capacity && $validated['attendees'] > $capacity) {
                         return response()->json([
                             'message' => 'The selected facility cannot accommodate the specified number of attendees.',
                             'capacity' => (int) $capacity,
                             'attendees' => (int) $validated['attendees'],
-                            'resource_id' => $resourceId,
+                            'resource_id' => (int) $selectedFacility->resource_id,
+                            'resource_name' => $selectedFacility->name,
                         ], 422);
                     }
                 }
@@ -834,12 +855,13 @@ class BookingController extends Controller
                         ->firstOrFail();
                     $priorityTier = (int) $category->tier;
 
+                    $resourceType = strtolower((string) $resource?->type);
                     if (isset($validated['resource_ids']) && $selectedResources->contains(
-                        fn ($selectedResource) => strtolower($selectedResource->type) !== 'vehicle'
+                        fn ($selectedResource) => strtolower((string) $selectedResource->type) !== $resourceType
                     )) {
                         return ['response' => response()->json([
-                            'message' => 'Only utility vehicles may be requested together.',
-                            'errors' => ['resource_ids' => ['Only utility vehicles may be requested together.']],
+                            'message' => 'Facilities and vehicles must be booked separately.',
+                            'errors' => ['resource_ids' => ['Facilities and vehicles must be booked separately.']],
                         ], 422)];
                     }
 
@@ -925,6 +947,11 @@ class BookingController extends Controller
                                 $vehicle->resource_id => ['price_per_hour' => $vehicle->price_per_hour],
                             ])->all();
                             $booking->vehicles()->sync($vehicleRates);
+                        } else {
+                            $facilityRates = $selectedResources->mapWithKeys(fn ($facility) => [
+                                $facility->resource_id => ['price_per_day' => $facility->price_per_day],
+                            ])->all();
+                            $booking->facilities()->sync($facilityRates);
                         }
 
                         $referenceId = 'JBG-'.date('Y').'-'.str_pad($booking->booking_id, 4, '0', STR_PAD_LEFT);
@@ -1057,7 +1084,7 @@ class BookingController extends Controller
 
             if ($result['processing'] ?? false) {
                 return response()->json(
-                    $booking->load(['resource', 'user', 'vehicles'])->toArray(),
+                    $booking->load(['resource', 'user', 'vehicles', 'facilities'])->toArray(),
                     202
                 );
             }
@@ -1124,7 +1151,7 @@ class BookingController extends Controller
             }
 
             return response()->json(
-                array_merge($booking->load(['resource', 'user', 'vehicles'])->toArray(), [
+                array_merge($booking->load(['resource', 'user', 'vehicles', 'facilities'])->toArray(), [
                     'email_notification_sent' => $emailNotificationSent,
                     'email_notification_message' => $emailNotificationMessage,
                 ]),
@@ -1446,11 +1473,9 @@ class BookingController extends Controller
                 ], 422);
             }
 
-            $booking->loadMissing('vehicles');
-            $resourceName = implode(', ', array_column(
-                $this->formatVehicles($booking),
-                'name'
-            )) ?: ($booking->resource?->name ?? 'Unknown Resource');
+            $booking->loadMissing(['vehicles', 'facilities']);
+            $resourceName = implode(', ', $booking->requestedResources()->pluck('name')->all())
+                ?: ($booking->resource?->name ?? 'Unknown Resource');
             Notification::create([
                 'booking_id' => $booking->booking_id,
                 'user_id' => $booking->user_id,
@@ -1507,7 +1532,7 @@ class BookingController extends Controller
                 $emailNotificationMessage = 'The booking status changed, but its email notification could not be sent. Check the backend mail configuration.';
             }
 
-            return response()->json(array_merge($booking->load(['resource', 'vehicles'])->toArray(), [
+            return response()->json(array_merge($booking->load(['resource', 'vehicles', 'facilities'])->toArray(), [
                 'email_notification_sent' => $emailNotificationSent,
                 'email_notification_message' => $emailNotificationMessage,
             ]));
@@ -1559,7 +1584,7 @@ class BookingController extends Controller
                 ]);
             }
 
-            $booking->loadMissing('vehicles');
+            $booking->loadMissing(['vehicles', 'facilities']);
             $resourceName = implode(', ', array_column(
                 $this->formatVehicles($booking),
                 'name'
@@ -1621,18 +1646,40 @@ class BookingController extends Controller
             ->all();
     }
 
-    private function resourceIdsForBooking(BookingRequest $booking): array
+    private function formatFacilities(BookingRequest $booking): array
     {
-        $vehicleIds = $booking->vehicles
-            ->pluck('resource_id')
-            ->map(fn ($id) => (int) $id)
-            ->all();
-
-        if ($vehicleIds === []) {
-            return $booking->resource_id ? [(int) $booking->resource_id] : [];
+        $facilities = $booking->facilities;
+        if ($facilities->isEmpty() && strtolower((string) $booking->resource?->type) === 'facility') {
+            $facilities = collect([$booking->resource]);
         }
 
-        return array_values(array_unique($vehicleIds));
+        return $facilities
+            ->sortBy(fn ($facility) => (int) $facility->resource_id === (int) $booking->resource_id ? 0 : 1)
+            ->map(fn ($facility) => [
+                'resource_id' => $facility->resource_id,
+                'name' => $facility->name,
+                'type' => $facility->type,
+                'price_per_day' => $facility->pivot?->price_per_day
+                    ?? ((int) $facility->resource_id === (int) $booking->resource_id
+                        ? $booking->price_per_day
+                        : $facility->price_per_day),
+                'buffer_minutes' => $facility->buffer_minutes ?? 30,
+                'image_url' => $facility->image
+                    ? Storage::disk('assets')->url($facility->image)
+                    : null,
+            ])
+            ->values()
+            ->all();
+    }
+
+    private function resourceIdsForBooking(BookingRequest $booking): array
+    {
+        $resourceIds = $booking->requestedResourceIds();
+        if ($resourceIds !== []) {
+            return $resourceIds;
+        }
+
+        return $booking->resource_id ? [(int) $booking->resource_id] : [];
     }
 
     private function conflictsForResources(

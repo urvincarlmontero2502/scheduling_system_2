@@ -29,7 +29,7 @@ import * as api from "../api/endpoints";
 import BookingHistory from "./BookingHistory";
 import {
   calculateBookingHourlyEstimate,
-  calculateDailyBookingEstimate,
+  calculateFacilityBookingEstimate,
   formatRentalDuration,
   formatResourcePrice,
 } from "../utils/resourcePricing";
@@ -59,12 +59,15 @@ import {
 function getBookingResourceImages(booking, resources = []) {
   const availableResources = Array.isArray(resources) ? resources : [];
   const vehicles = Array.isArray(booking.vehicles) ? booking.vehicles : [];
+  const facilities = Array.isArray(booking.facilities) ? booking.facilities : [];
   const bookingResourceNames = getBookingResourceNames(booking);
   const resourceValue =
     typeof booking.resource === "object" ? booking.resource : null;
   const items = vehicles.length
     ? vehicles
-    : [
+    : facilities.length
+      ? facilities
+      : [
         {
           resource_id: booking.resource_id,
           name:
@@ -177,42 +180,6 @@ function getSubmissionAccount(booking) {
       (userId != null ? `User #${userId}` : "Account unavailable"),
     email: account?.email || booking?.owner_user_email || "",
   };
-}
-
-function calculateFacilityBookingEstimate(booking, resources = []) {
-  const resourceId = booking?.resource_id ?? booking?.resource?.resource_id;
-  const resourceName =
-    booking?.resource_name ||
-    booking?.resource?.name ||
-    (typeof booking?.resource === "string" ? booking.resource : "") ||
-    "";
-  const resource = resources.find(
-    (item) =>
-      (resourceId != null &&
-        String(item.resource_id ?? item.id) === String(resourceId)) ||
-      (resourceName &&
-        String(item.name || item.resource_name || "").toLowerCase() ===
-          resourceName.toLowerCase()),
-  );
-  const resourceType = String(
-    booking?.resource_type ||
-      booking?.resource?.type ||
-      booking?.type ||
-      booking?.item_type ||
-      resource?.type ||
-      "",
-  ).toLowerCase();
-  if (resourceType !== "facility") return null;
-
-  const dateRange = String(booking?.date || "").split(/\s+to\s+/i);
-  const startDate = booking?.start_date || dateRange[0];
-  const endDate = booking?.end_date || dateRange[1] || startDate;
-  const dailyRate =
-    booking?.price_per_day ??
-    booking?.resource?.price_per_day ??
-    resource?.price_per_day;
-
-  return calculateDailyBookingEstimate(startDate, endDate, dailyRate);
 }
 
 async function fetchGlobalBookingStats() {

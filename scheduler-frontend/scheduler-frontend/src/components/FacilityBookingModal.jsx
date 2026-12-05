@@ -23,6 +23,8 @@ import {
   Clock,
   Sparkles,
   CheckCircle2,
+  Plus,
+  Trash2,
 } from "lucide-react";
 import { findAvailableAlternativeResources } from "../utils/bookingAlternatives";
 import PriorityCategoryPicker from "./PriorityCategoryPicker";
@@ -47,6 +49,12 @@ const parseDate = (dateStr) => {
 
 // Helper: match booking to resource ID
 const isMatch = (booking, resourceId) => {
+  const bookingResourceIds = Array.isArray(booking.resource_ids)
+    ? booking.resource_ids
+    : [];
+  if (bookingResourceIds.some((id) => String(id) === String(resourceId))) {
+    return true;
+  }
   const bookingResourceId =
     booking.resource_id ??
     booking.item_id ??
@@ -120,6 +128,9 @@ export default function FacilityBookingModal({
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [submitError, setSubmitError] = useState(null);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
+  const [selectedFacilities, setSelectedFacilities] = useState([]);
+  const [showFacilityPicker, setShowFacilityPicker] = useState(false);
+  const [facilityToAdd, setFacilityToAdd] = useState("");
   const [specialEventOverrideReason, setSpecialEventOverrideReason] = useState("");
   const [reallocationPlan, setReallocationPlan] = useState(null);
   const [reallocationChoices, setReallocationChoices] = useState({});
@@ -279,11 +290,26 @@ export default function FacilityBookingModal({
   const facilityInclusions = parseResourceInclusions(
     selectedFacility?.inclusions,
   );
-  const dailyEstimate = calculateDailyBookingEstimate(
-    formData.start_date,
-    formData.end_date,
-    selectedFacility?.price_per_day,
-  );
+  const facilityEstimates = (
+    selectedFacilities.length
+      ? selectedFacilities
+      : selectedFacility
+        ? [selectedFacility]
+        : []
+  ).map((facility) => ({
+    facility,
+    estimate: calculateDailyBookingEstimate(
+      formData.start_date,
+      formData.end_date,
+      facility.price_per_day,
+    ),
+  }));
+  const dailyEstimate = facilityEstimates[0]?.estimate || null;
+  const totalDailyEstimate = facilityEstimates.some(
+    ({ estimate }) => !estimate || estimate.total === null,
+  )
+    ? null
+    : facilityEstimates.reduce((total, { estimate }) => total + estimate.total, 0);
   const visibleImageIndex = Math.min(
     currentImageIndex,
     Math.max(resourceImages.length - 1, 0),
@@ -291,6 +317,25 @@ export default function FacilityBookingModal({
 
   useEffect(() => {
     setCurrentImageIndex(0);
+  }, [isOpen, selectedFacility?.resource_id, selectedFacility?.id]);
+
+  useEffect(() => {
+    if (!isOpen || !selectedFacility) {
+      if (!isOpen) setSelectedFacilities([]);
+      return;
+    }
+
+    setSelectedFacilities((current) =>
+      current.some(
+        (facility) =>
+          String(facility.resource_id || facility.id) ===
+          String(selectedFacility.resource_id || selectedFacility.id),
+      )
+        ? current
+        : [selectedFacility],
+    );
+    setShowFacilityPicker(false);
+    setFacilityToAdd("");
   }, [isOpen, selectedFacility?.resource_id, selectedFacility?.id]);
 
   // Load bookings so the calendar can show pending / approved days
@@ -364,7 +409,12 @@ export default function FacilityBookingModal({
 
   // Days of this resource that have approved / pending bookings
   const dayStatus = {};
-  const resourceId = selectedFacility.resource_id || selectedFacility.id;
+  const facilitiesInRequest = selectedFacilities.length
+    ? selectedFacilities
+    : [selectedFacility];
+  const selectedFacilityIds = facilitiesInRequest.map(
+    (facility) => facility.resource_id || facility.id,
+  );
 
   bookings.forEach((b) => {
     const isApproved = isApprovedStatus(b.status);
@@ -372,7 +422,7 @@ export default function FacilityBookingModal({
     const isSpecial = isSpecialEvent(b);
     if (!isApproved && !isPending) return;
 
-    const sameResource = isMatch(b, resourceId);
+    const sameResource = selectedFacilityIds.some((id) => isMatch(b, id));
     if (!sameResource) return;
 
     const startParts = parseDate(b.start_date);
@@ -394,11 +444,7 @@ export default function FacilityBookingModal({
     }
   });
 
-  // Confirmed bookings are blocked by this resource's turnaround buffer.
-  const BUFFER_MINUTES = Math.max(
-    0,
-    Number(selectedFacility.buffer_minutes ?? 30),
-  );
+  // Confirmed bookings are blocked by each facility's turnaround buffer.
   const toMins = (t) => {
     const m = String(t || "").match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
     if (!m) return null;
@@ -426,36 +472,67 @@ export default function FacilityBookingModal({
     formData.end_time,
     true,
   );
-  const conflict =
-    formData.start_date && formData.end_date
-      ? bookings.find((b) => {
-          if (!isApprovedStatus(b.status)) return false;
-          if (!isMatch(b, resourceId)) return false;
-          const bookingStart = toDateTimeMins(b.start_date, b.start_time);
-          const bookingEnd = toDateTimeMins(
-            b.end_date || b.start_date,
-            b.end_time,
-            true,
-          );
-          if (
-            [requestedStart, requestedEnd, bookingStart, bookingEnd].some(
-              (v) => v === null,
-            )
-          ) {
-            return true;
-          }
-          return (
-            Math.max(requestedStart, bookingStart - BUFFER_MINUTES) <
-            Math.min(requestedEnd, bookingEnd + BUFFER_MINUTES)
-          );
-        })
-      : null;
+  const findFacilityConflict = (facility) => {
+    if (!formData.start_date || !formData.end_date) return null;
+    const facilityId = facility.resource_id || facility.id;
+    const bufferMinutes = Math.max(0, Number(facility.buffer_minutes ?? 30));
+    return bookings.find((booking) => {
+      if (!isApprovedStatus(booking.status) || !isMatch(booking, facilityId)) {
+        return false;
+      }
+      const bookingStart = toDateTimeMins(booking.start_date, booking.start_time);
+      const bookingEnd = toDateTimeMins(
+        booking.end_date || booking.start_date,
+        booking.end_time,
+        true,
+      );
+      if (
+        [requestedStart, requestedEnd, bookingStart, bookingEnd].some(
+          (value) => value === null,
+        )
+      ) {
+        return true;
+      }
+      return (
+        Math.max(requestedStart, bookingStart - bufferMinutes) <
+        Math.min(requestedEnd, bookingEnd + bufferMinutes)
+      );
+    });
+  };
+  const conflictFacility = facilitiesInRequest.find(findFacilityConflict);
+  const conflict = conflictFacility
+    ? findFacilityConflict(conflictFacility)
+    : null;
+  const BUFFER_MINUTES = Math.max(
+    0,
+    Number(conflictFacility?.buffer_minutes ?? selectedFacility.buffer_minutes ?? 30),
+  );
+  const hasAttendeeCapacityConflict = (facility) =>
+    Boolean(
+      formData.attendees &&
+        facility.capacity &&
+        Number(formData.attendees) > Number.parseInt(facility.capacity, 10),
+    );
+  const capacityConflictFacility = facilitiesInRequest.find(
+    hasAttendeeCapacityConflict,
+  );
+  const availableFacilitiesForSelection = availableFacilities.filter((facility) => {
+    const facilityId = facility.resource_id || facility.id;
+    return (
+      facilityId != null &&
+      facility.type?.toLowerCase() === "facility" &&
+      String(facility.status || "").toLowerCase() !== "maintenance" &&
+      !selectedFacilityIds.some((id) => String(id) === String(facilityId)) &&
+      !findFacilityConflict(facility) &&
+      !hasAttendeeCapacityConflict(facility)
+    );
+  });
   const alternativeFacilities =
     conflict || submitAlternatives.length > 0
       ? findAvailableAlternativeResources({
           resources: availableFacilities,
           bookings,
-          selectedResourceIds: [resourceId],
+          selectedResourceIds: selectedFacilityIds,
           startDate: formData.start_date,
           endDate: formData.end_date,
           startTime: formData.start_time,
@@ -489,13 +566,14 @@ export default function FacilityBookingModal({
     let hasInvalidBookingTime = false;
 
     bookings.forEach((booking) => {
-      if (
-        !isMatch(booking, resourceId) ||
-        !isApprovedStatus(booking.status)
-      ) {
+      if (!isApprovedStatus(booking.status)) {
         return;
       }
 
+      const matchingFacilities = facilitiesInRequest.filter((facility) =>
+        isMatch(booking, facility.resource_id || facility.id),
+      );
+      if (matchingFacilities.length === 0) return;
       const bookingStart = toDateTimeMins(booking.start_date, booking.start_time);
       const bookingEnd = toDateTimeMins(
         booking.end_date || booking.start_date,
@@ -506,10 +584,13 @@ export default function FacilityBookingModal({
         hasInvalidBookingTime = true;
         return;
       }
-      busyIntervals.push([
-        bookingStart - BUFFER_MINUTES,
-        bookingEnd + BUFFER_MINUTES,
-      ]);
+      matchingFacilities.forEach((facility) => {
+        const bufferMinutes = Math.max(0, Number(facility.buffer_minutes ?? 30));
+        busyIntervals.push([
+          bookingStart - bufferMinutes,
+          bookingEnd + bufferMinutes,
+        ]);
+      });
     });
 
     if (!hasInvalidBookingTime) {
@@ -908,9 +989,27 @@ export default function FacilityBookingModal({
     formData.email &&
     formData.address.trim() &&
     (!isSuperAdmin || specialEventOverrideReason.trim()) &&
-    (!formData.attendees ||
-      !selectedFacility?.capacity ||
-      parseInt(formData.attendees) <= parseInt(selectedFacility.capacity));
+    !capacityConflictFacility;
+
+  const handleAddFacility = (id) => {
+    const facility = availableFacilitiesForSelection.find(
+      (item) => String(item.resource_id || item.id) === String(id),
+    );
+    if (!facility) return;
+
+    setSelectedFacilities((current) => [...current, facility]);
+    setFacilityToAdd("");
+    setShowFacilityPicker(false);
+  };
+
+  const handleRemoveFacility = (id) => {
+    setSelectedFacilities((current) =>
+      current.filter(
+        (facility) =>
+          String(facility.resource_id || facility.id) !== String(id),
+      ),
+    );
+  };
 
   const handleSubmit = (e, confirmReallocation = false) => {
     e?.preventDefault();
@@ -936,6 +1035,7 @@ export default function FacilityBookingModal({
 
     const fields = {
       resource_id: selectedFacility.resource_id || selectedFacility.id,
+      resource_ids: selectedFacilityIds,
       priority_category_id: formData.priority_category_id,
       activity_title: formData.activity_title.trim(),
       start_date: formatLocalDate(formData.start_date),
@@ -1050,11 +1150,16 @@ export default function FacilityBookingModal({
                   Daily Rate
                 </p>
                 <p className="mt-0.5 text-[11px] text-blue-900">
-                  {selectedFacility.name}:{" "}
-                  <strong className="text-sm">
-                    {formatResourcePrice(selectedFacility.price_per_day)}
-                  </strong>
-                  {" "}/ day
+                  {facilityEstimates.map(({ facility }) => (
+                    <span
+                      key={facility.resource_id || facility.id}
+                      className="block"
+                    >
+                      {facility.name}:{" "}
+                      <strong>{formatResourcePrice(facility.price_per_day)}</strong>
+                      {" "}/ day
+                    </span>
+                  ))}
                 </p>
                 <div className="mt-2 border-t border-blue-100 pt-2 text-[11px] text-blue-900">
                   {dailyEstimate ? (
@@ -1072,9 +1177,9 @@ export default function FacilityBookingModal({
                       <p className="mt-1 flex items-center justify-between border-t border-blue-100 pt-1.5 text-[12px]">
                         <span className="font-semibold">Estimated total</span>
                         <span className="text-sm font-bold">
-                          {dailyEstimate.total === null
+                          {totalDailyEstimate === null
                             ? "For assessment"
-                            : formatResourcePrice(dailyEstimate.total)}
+                            : formatResourcePrice(totalDailyEstimate)}
                         </span>
                       </p>
                     </>
@@ -1082,6 +1187,86 @@ export default function FacilityBookingModal({
                     <p>Select a valid date range to estimate the total.</p>
                   )}
                 </div>
+              </div>
+              <div className="space-y-2 rounded-lg border border-line bg-paper/50 p-3">
+                <h3 className="text-[13px] font-semibold text-ink">
+                  Selected Facilities
+                </h3>
+                <ul className="space-y-1.5">
+                  {facilitiesInRequest.map((facility, index) => {
+                    const facilityId = facility.resource_id || facility.id;
+                    return (
+                      <li
+                        key={facilityId}
+                        className="flex items-center justify-between gap-2 rounded-md border border-line bg-white px-2.5 py-2 text-[12px]"
+                      >
+                        <span className="min-w-0 truncate font-medium text-ink">
+                          {facility.name}
+                          {index === 0 && (
+                            <span className="ml-1.5 text-[10px] font-normal text-steel">
+                              Primary
+                            </span>
+                          )}
+                        </span>
+                        {index > 0 && (
+                          <button
+                            type="button"
+                            aria-label={`Remove ${facility.name}`}
+                            onClick={() => handleRemoveFacility(facilityId)}
+                            className="flex shrink-0 items-center gap-1 text-[11px] text-rose-600 hover:text-rose-800"
+                          >
+                            <Trash2 size={12} />
+                            Remove
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+                <button
+                  type="button"
+                  disabled={
+                    !formData.start_date ||
+                    !formData.end_date ||
+                    !formData.start_time ||
+                    !formData.end_time ||
+                    !dailyEstimate ||
+                    availableFacilitiesForSelection.length === 0
+                  }
+                  onClick={() => setShowFacilityPicker((visible) => !visible)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-brand/30 bg-white px-3 py-2 text-[11.5px] font-semibold text-brand transition hover:border-brand hover:bg-brand/5 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Plus size={14} />
+                  Add Resources
+                </button>
+                {showFacilityPicker && (
+                  <select
+                    autoFocus
+                    value={facilityToAdd}
+                    onChange={(event) => handleAddFacility(event.target.value)}
+                    className="w-full rounded-md border border-line bg-white px-2.5 py-2 text-[11.5px] outline-none focus:border-brand"
+                    aria-label="Select an available facility"
+                  >
+                    <option value="">Select an available facility</option>
+                    {availableFacilitiesForSelection.map((facility) => (
+                      <option
+                        key={facility.resource_id || facility.id}
+                        value={facility.resource_id || facility.id}
+                      >
+                        {facility.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {!formData.start_date || !formData.end_date ? (
+                  <p className="text-[10.5px] text-steel">
+                    Choose dates to see facilities available for this schedule.
+                  </p>
+                ) : availableFacilitiesForSelection.length === 0 ? (
+                  <p className="text-[10.5px] text-steel">
+                    No other facilities are available for this schedule.
+                  </p>
+                ) : null}
               </div>
               <div className="space-y-1.5 rounded-lg border border-line bg-paper/50 p-3">
                 <h3 className="text-[13px] font-semibold text-ink">
@@ -1326,12 +1511,10 @@ export default function FacilityBookingModal({
                   </p>
                 )}
                 {formData.attendees &&
-                  selectedFacility?.capacity &&
-                  parseInt(formData.attendees) >
-                    parseInt(selectedFacility.capacity) && (
+                  capacityConflictFacility && (
                   <p className="mt-0.5 text-[10.5px] text-rose-600">
-                    Expected attendees exceed facility capacity. Please
-                    select a larger facility.
+                    Expected attendees exceed {capacityConflictFacility.name}'s
+                    capacity. Remove it or choose a larger facility.
                   </p>
                 )}
             </div>
@@ -1359,7 +1542,7 @@ export default function FacilityBookingModal({
                   </div>
                   <div hidden={conflictDetailsHidden}>
                   <p className="mt-0.5 text-[11px] text-steel">
-                    A confirmed booking holds this resource from{" "}
+                    A confirmed booking holds {conflictFacility?.name || "this facility"} from{" "}
                     <span className="font-medium text-ink">{conflict.start_date}</span> to{" "}
                     <span className="font-medium text-ink">{conflict.end_date}</span>
                     {conflict.start_time && conflict.end_time && (

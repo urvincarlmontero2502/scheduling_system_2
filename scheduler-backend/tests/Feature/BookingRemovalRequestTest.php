@@ -25,7 +25,7 @@ class BookingRemovalRequestTest extends TestCase
     {
         parent::setUp();
 
-        foreach (['notifications', 'booking_removal_requests', 'activity_logs', 'booking_vehicles', 'booking_request', 'resources', 'users'] as $table) {
+        foreach (['notifications', 'booking_removal_requests', 'activity_logs', 'booking_facilities', 'booking_vehicles', 'booking_request', 'resources', 'users'] as $table) {
             Schema::dropIfExists($table);
         }
 
@@ -62,6 +62,12 @@ class BookingRemovalRequestTest extends TestCase
             $table->unsignedBigInteger('booking_id');
             $table->unsignedBigInteger('resource_id');
             $table->decimal('price_per_hour', 10, 2)->nullable();
+            $table->primary(['booking_id', 'resource_id']);
+        });
+        Schema::create('booking_facilities', function (Blueprint $table) {
+            $table->unsignedBigInteger('booking_id');
+            $table->unsignedBigInteger('resource_id');
+            $table->decimal('price_per_day', 10, 2)->nullable();
             $table->primary(['booking_id', 'resource_id']);
         });
         Schema::create('booking_removal_requests', function (Blueprint $table) {

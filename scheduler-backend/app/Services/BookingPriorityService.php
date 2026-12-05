@@ -20,7 +20,7 @@ class BookingPriorityService
         ?User $actor = null,
         array $details = [],
     ): BookingPriorityAudit {
-        $booking->loadMissing(['priorityCategory', 'resource', 'vehicles']);
+        $booking->loadMissing(['priorityCategory', 'resource', 'vehicles', 'facilities']);
         $resourceType = $this->resourceTypeForBooking($booking);
         $category = $booking->priorityCategory;
         if (! $category || $category->applies_to !== $resourceType) {
@@ -51,8 +51,7 @@ class BookingPriorityService
 
     private function resourceTypeForBooking(BookingRequest $booking): string
     {
-        return $booking->vehicles->isNotEmpty()
-            || strtolower((string) $booking->resource?->type) === 'vehicle'
+        return strtolower((string) $booking->resource?->type) === 'vehicle'
                 ? 'vehicle'
                 : 'facility';
     }

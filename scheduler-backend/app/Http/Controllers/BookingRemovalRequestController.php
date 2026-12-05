@@ -39,8 +39,8 @@ class BookingRemovalRequestController extends Controller
             return response()->json(['message' => 'A removal request for this booking is already pending.'], 422);
         }
 
-        $booking->loadMissing(['resource', 'vehicles']);
-        $resourceName = $booking->vehicles->pluck('name')->implode(', ')
+        $booking->loadMissing(['resource', 'vehicles', 'facilities']);
+        $resourceName = $booking->requestedResources()->pluck('name')->implode(', ')
             ?: ($booking->resource?->name ?? 'Unknown Resource');
         $requestRecord = BookingRemovalRequest::create([
             'booking_id' => $booking->booking_id,
@@ -144,7 +144,7 @@ class BookingRemovalRequestController extends Controller
             'review_note' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $removalRequest->loadMissing(['booking.user', 'booking.resource', 'booking.vehicles']);
+        $removalRequest->loadMissing(['booking.user', 'booking.resource', 'booking.vehicles', 'booking.facilities']);
         $booking = $removalRequest->booking;
         if (! $booking || $removalRequest->status !== 'pending') {
             return response()->json(['message' => 'This removal request is no longer pending.'], 422);
@@ -157,7 +157,7 @@ class BookingRemovalRequestController extends Controller
         }
 
         DB::transaction(function () use ($removalRequest, $booking, $reviewer, $decision, $validated) {
-            $resourceName = $booking->vehicles->pluck('name')->implode(', ')
+            $resourceName = $booking->requestedResources()->pluck('name')->implode(', ')
                 ?: ($booking->resource?->name ?? 'Unknown Resource');
             $bookingId = $booking->booking_id;
             if ($decision === 'approved') {

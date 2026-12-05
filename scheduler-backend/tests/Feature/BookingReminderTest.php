@@ -29,6 +29,7 @@ class BookingReminderTest extends TestCase
     {
         parent::setUp();
 
+        Schema::dropIfExists('booking_facilities');
         Schema::dropIfExists('booking_vehicles');
         Schema::dropIfExists('booking_request');
         Schema::dropIfExists('activity_logs');
@@ -71,6 +72,12 @@ class BookingReminderTest extends TestCase
             $table->unsignedBigInteger('booking_id');
             $table->unsignedBigInteger('resource_id');
             $table->decimal('price_per_hour', 10, 2)->nullable();
+            $table->primary(['booking_id', 'resource_id']);
+        });
+        Schema::create('booking_facilities', function (Blueprint $table) {
+            $table->unsignedBigInteger('booking_id');
+            $table->unsignedBigInteger('resource_id');
+            $table->decimal('price_per_day', 10, 2)->nullable();
             $table->primary(['booking_id', 'resource_id']);
         });
         Schema::create('system_settings', function (Blueprint $table) {

@@ -4,7 +4,7 @@ import { X, Check, Calendar, Clock, User, Building2, Phone, FileText, Mail, MapP
 import ConfirmModal from "./ConfirmModal";
 import * as api from "../api/endpoints";
 import {
-  calculateDailyBookingEstimate,
+  calculateFacilityBookingEstimate,
   calculateBookingHourlyEstimate,
   formatRentalDuration,
   formatResourcePrice,
@@ -157,6 +157,9 @@ export default function BookingDetailModal({
             price_per_hour: booking.price_per_hour,
           }])
     : [];
+  const facilityEstimate = resourceType === "Facility"
+    ? calculateFacilityBookingEstimate(booking)
+    : null;
   const vehicleHourlyEstimates = vehicleDetails.map((vehicle) => {
     const hourlyRate =
       vehicle.price_per_hour ??
@@ -180,14 +183,7 @@ export default function BookingDetailModal({
       : null;
   const hourlyEstimate =
     resourceType === "Vehicle" ? calculateBookingHourlyEstimate(booking) : null;
-  const dailyEstimate =
-    resourceType === "Facility"
-      ? calculateDailyBookingEstimate(
-          booking.start_date,
-          booking.end_date || booking.start_date,
-          booking.price_per_day,
-        )
-      : null;
+  const dailyEstimate = facilityEstimate;
   const purposeValue =
     booking.purpose || booking.reason || booking.description || booking.details || "No purpose provided";
   const remarks = booking.remarks || booking.admin_remarks || "";
@@ -254,11 +250,9 @@ export default function BookingDetailModal({
           } billable hours. ${vehicleHourlyEstimates.map(({ vehicle, rate, estimate }) =>
             `${vehicle.name}: ${formatResourcePrice(rate)} per hour, ${estimate?.total == null ? "for assessment" : formatResourcePrice(estimate.total)}`
           ).join("; ")}`
-        : `${dailyEstimate?.billableDays ?? "—"} booked calendar days at ${
-            dailyEstimate?.dailyRate == null
-              ? "rate to be assessed"
-              : `${formatResourcePrice(dailyEstimate.dailyRate)} per day`
-          }`;
+        : `${dailyEstimate?.billableDays ?? "—"} booked calendar days. ${dailyEstimate?.resourceEstimates.map(({ name, dailyRate, total }) =>
+            `${name}: ${dailyRate == null ? "rate to be assessed" : `${formatResourcePrice(dailyRate)} per day`}, ${total == null ? "for assessment" : formatResourcePrice(total)}`
+          ).join("; ") || "Rates to be assessed"}`;
     const destinationRow = destination
       ? `<tr><th>Destination</th><td>${escapeHtml(destination)}</td></tr>`
       : "";
@@ -389,7 +383,9 @@ export default function BookingDetailModal({
             <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-100 bg-slate-50/70 p-4">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  {resourceNames.length > 1 ? "Requested Vehicles" : "Resource"}
+                  {resourceNames.length > 1
+                    ? `Requested ${resourceType === "Facility" ? "Facilities" : "Vehicles"}`
+                    : "Resource"}
                 </p>
                 <ul className="mt-1 space-y-1">
                   {resourceNames.map((name, index) => (
@@ -457,6 +453,35 @@ export default function BookingDetailModal({
                     {totalVehicleEstimate === null
                       ? "For assessment"
                       : formatResourcePrice(totalVehicleEstimate)}
+                  </strong>
+                </p>
+              </div>
+            </section>
+          )}
+
+          {dailyEstimate && (
+            <section className="border-b border-slate-100 pb-5">
+              <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Facility Cost Estimate
+              </h3>
+              <div className="space-y-1 rounded-xl border border-blue-100 bg-blue-50/70 p-4 text-sm text-blue-900">
+                {dailyEstimate.resourceEstimates.map((facility, index) => (
+                  <p key={`${facility.name}-${index}`}>
+                    <strong>{facility.name}:</strong>{" "}
+                    {facility.total == null
+                      ? "Rate to be assessed"
+                      : `${formatResourcePrice(facility.total)} (${formatResourcePrice(facility.dailyRate)} / day)`}
+                  </p>
+                ))}
+                <p>
+                  <strong>Billable days:</strong> {dailyEstimate.billableDays} calendar days
+                </p>
+                <p className="mt-1 flex items-center justify-between border-t border-blue-100 pt-2">
+                  <strong>Estimated total</strong>
+                  <strong>
+                    {dailyEstimate.total == null
+                      ? "For assessment"
+                      : formatResourcePrice(dailyEstimate.total)}
                   </strong>
                 </p>
               </div>

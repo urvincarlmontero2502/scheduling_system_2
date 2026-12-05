@@ -26,8 +26,8 @@ class BookingRejected extends Mailable
     {
         $this->booking = $booking;
         $this->user = $user;
-        $booking->loadMissing(['resource', 'vehicles']);
-        $resourceNames = $booking->vehicles->pluck('name')->all();
+        $booking->loadMissing(['resource', 'vehicles', 'facilities']);
+        $resourceNames = $booking->requestedResources()->pluck('name')->all();
         $this->resourceName = implode(', ', $resourceNames)
             ?: ($booking->resource?->name ?? 'Unknown Resource');
         $this->remarks = $remarks;

@@ -10,10 +10,8 @@ class BookingSuggestionService
 {
     public function forBooking(BookingRequest $booking): array
     {
-        $booking->loadMissing(['resource', 'vehicles']);
-        $resourceIds = $booking->vehicles->pluck('resource_id')
-            ->map(fn ($id) => (int) $id)
-            ->all();
+        $booking->loadMissing(['resource', 'vehicles', 'facilities']);
+        $resourceIds = $booking->requestedResourceIds();
         if ($resourceIds === []) {
             $resourceIds = [(int) $booking->resource_id];
         }

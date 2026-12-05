@@ -38,6 +38,8 @@ class BookingAvailabilityService
             ->where(function ($query) use ($resourceId) {
                 $query->where('resource_id', $resourceId)
                     ->orWhereHas('vehicles', fn ($vehicles) => $vehicles
+                        ->where('resources.resource_id', $resourceId))
+                    ->orWhereHas('facilities', fn ($facilities) => $facilities
                         ->where('resources.resource_id', $resourceId));
             })
             ->whereDate('start_date', '<=', Carbon::parse($endDate)->addDays($bufferDays)->toDateString())
@@ -102,6 +104,8 @@ class BookingAvailabilityService
             ->where(function ($query) use ($resourceId) {
                 $query->where('resource_id', $resourceId)
                     ->orWhereHas('vehicles', fn ($vehicles) => $vehicles
+                        ->where('resources.resource_id', $resourceId))
+                    ->orWhereHas('facilities', fn ($facilities) => $facilities
                         ->where('resources.resource_id', $resourceId));
             })
             ->whereDate('start_date', '<=', Carbon::parse($endDate)->addDays($bufferDays)->toDateString())

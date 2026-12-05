@@ -52,9 +52,7 @@ class ResourceReportService
         ?int $resourceId,
         string $resourceType
     ): ?array {
-        $resources = $booking->vehicles->isNotEmpty()
-            ? $booking->vehicles
-            : collect([$booking->resource])->filter();
+        $resources = $booking->requestedResources();
 
         $assignments = $resources
             ->filter(function ($resource) use ($resourceId, $resourceType) {
@@ -129,16 +127,17 @@ class ResourceReportService
             : null;
 
         if ($type === 'vehicle') {
-            $rate = $booking->vehicles->isNotEmpty()
-                ? ($resource->pivot?->price_per_hour
-                    ?? ((int) $resource->resource_id === (int) $booking->resource_id
-                        ? $booking->price_per_hour
-                        : $resource->price_per_hour))
-                : ($booking->price_per_hour ?? $resource->price_per_hour);
+            $rate = $resource->pivot?->price_per_hour
+                ?? ((int) $resource->resource_id === (int) $booking->resource_id
+                    ? $booking->price_per_hour
+                    : $resource->price_per_hour);
             $billableUnits = (int) ceil($durationMinutes / 60);
             $rateUnit = 'hour';
         } else {
-            $rate = $booking->price_per_day ?? $resource->price_per_day;
+            $rate = $resource->pivot?->price_per_day
+                ?? ((int) $resource->resource_id === (int) $booking->resource_id
+                    ? $booking->price_per_day
+                    : $resource->price_per_day);
             $billableUnits = $days;
             $rateUnit = 'day';
         }

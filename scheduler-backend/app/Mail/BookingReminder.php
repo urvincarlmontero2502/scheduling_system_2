@@ -17,8 +17,8 @@ class BookingReminder extends Mailable
 
     public function __construct(public BookingRequest $booking)
     {
-        $booking->loadMissing(['resource', 'vehicles']);
-        $resourceNames = $booking->vehicles->pluck('name')->all();
+        $booking->loadMissing(['resource', 'vehicles', 'facilities']);
+        $resourceNames = $booking->requestedResources()->pluck('name')->all();
         $this->resourceName = implode(', ', $resourceNames)
             ?: ($booking->resource?->name ?? 'Scheduled Resource');
     }

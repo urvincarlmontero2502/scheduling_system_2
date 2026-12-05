@@ -42,6 +42,7 @@ class BookingConflictDetectionTest extends TestCase
 
         Carbon::setTestNow(Carbon::parse('2026-11-01 12:00:00', 'Asia/Manila'));
 
+        Schema::dropIfExists('booking_facilities');
         Schema::dropIfExists('booking_vehicles');
         Schema::dropIfExists('booking_priority_audits');
         Schema::dropIfExists('special_event_moves');
@@ -482,6 +483,12 @@ class BookingConflictDetectionTest extends TestCase
             $table->unsignedBigInteger('booking_id');
             $table->unsignedBigInteger('resource_id');
             $table->decimal('price_per_hour', 10, 2)->nullable();
+            $table->primary(['booking_id', 'resource_id']);
+        });
+        Schema::create('booking_facilities', function (Blueprint $table) {
+            $table->unsignedBigInteger('booking_id');
+            $table->unsignedBigInteger('resource_id');
+            $table->decimal('price_per_day', 10, 2)->nullable();
             $table->primary(['booking_id', 'resource_id']);
         });
         Schema::create('approval', function (Blueprint $table) {
@@ -2897,6 +2904,90 @@ class BookingConflictDetectionTest extends TestCase
             ->assertJsonValidationErrors(['resource_ids']);
 
         $this->assertDatabaseCount('booking_request', 0);
+    }
+
+    public function test_facility_booking_can_include_multiple_facilities_in_one_request(): void
+    {
+        $this->resource->update(['price_per_day' => 200]);
+        $additionalFacility = Resource::create([
+            'name' => 'Community Hall',
+            'type' => 'facility',
+            'status' => 'available',
+            'price_per_day' => 300,
+        ]);
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-03', '08:00', '17:00');
+        $payload['resource_ids'] = [
+            $this->resource->resource_id,
+            $additionalFacility->resource_id,
+        ];
+
+        $response = $this->postJson('/api/bookings', $payload)
+            ->assertCreated()
+            ->assertJsonPath('facilities.0.resource_id', $this->resource->resource_id)
+            ->assertJsonPath('facilities.1.resource_id', $additionalFacility->resource_id);
+        $bookingId = (int) $response->json('booking_id');
+
+        $this->assertDatabaseHas('booking_facilities', [
+            'booking_id' => $bookingId,
+            'resource_id' => $this->resource->resource_id,
+            'price_per_day' => 200,
+        ]);
+        $this->assertDatabaseHas('booking_facilities', [
+            'booking_id' => $bookingId,
+            'resource_id' => $additionalFacility->resource_id,
+            'price_per_day' => 300,
+        ]);
+
+        $this->getJson('/api/bookings')
+            ->assertOk()
+            ->assertJsonPath('0.resource_ids', [
+                $this->resource->resource_id,
+                $additionalFacility->resource_id,
+            ])
+            ->assertJsonPath('0.resource_names', [
+                'Barangay Conference Room',
+                'Community Hall',
+            ]);
+
+        $soa = app(BookingStatementOfAccount::class)->build(
+            BookingRequest::with(['resource', 'facilities'])->findOrFail($bookingId)
+        );
+        $this->assertSame(1000.0, $soa['amount']);
+        $this->assertSame(
+            ['Barangay Conference Room', 'Community Hall'],
+            $soa['resource_names']
+        );
+    }
+
+    public function test_facility_booking_is_rejected_when_a_secondary_facility_is_unavailable(): void
+    {
+        $additionalFacility = Resource::create([
+            'name' => 'Community Hall',
+            'type' => 'facility',
+            'status' => 'available',
+        ]);
+        $existingBooking = $this->createBooking(
+            'confirmed',
+            '2026-11-02',
+            '2026-11-02',
+            '08:00',
+            '17:00',
+        );
+        $existingBooking->update(['resource_id' => $additionalFacility->resource_id]);
+        $existingBooking->facilities()->sync([
+            $additionalFacility->resource_id => ['price_per_day' => null],
+        ]);
+        $payload = $this->bookingPayload('2026-11-02', '2026-11-02', '08:00', '17:00');
+        $payload['resource_ids'] = [
+            $this->resource->resource_id,
+            $additionalFacility->resource_id,
+        ];
+
+        $this->postJson('/api/bookings', $payload)
+            ->assertConflict()
+            ->assertJsonPath('conflict', true);
+
+        $this->assertDatabaseCount('booking_request', 1);
     }
 
     public function test_multi_vehicle_request_rejects_duplicate_resource_ids(): void

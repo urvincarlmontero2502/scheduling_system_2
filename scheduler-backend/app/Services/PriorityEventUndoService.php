@@ -182,9 +182,9 @@ class PriorityEventUndoService
                 /** @var BookingRequest $booking */
                 $booking = $restoration['booking'];
                 $this->restoreBooking($booking, $restoration['snapshot']);
-                $booking->refresh()->load(['resource', 'vehicles', 'user']);
+                $booking->refresh()->load(['resource', 'vehicles', 'facilities', 'user']);
 
-                $resourceNames = $booking->vehicles->pluck('name')->all();
+                $resourceNames = $booking->requestedResources()->pluck('name')->all();
                 if ($resourceNames === []) {
                     $resourceNames = [$booking->resource?->name ?? 'Unknown Resource'];
                 }
@@ -590,6 +590,19 @@ class PriorityEventUndoService
             $booking->vehicles()->sync($syncValues);
         }
 
+        $facilityIds = $snapshot['facility_ids'] ?? null;
+        if (is_array($facilityIds)) {
+            $rates = $snapshot['facility_rates'] ?? [];
+            $syncValues = [];
+            foreach ($facilityIds as $facilityId) {
+                $facilityId = (int) $facilityId;
+                $syncValues[$facilityId] = [
+                    'price_per_day' => $rates[$facilityId] ?? null,
+                ];
+            }
+            $booking->facilities()->sync($syncValues);
+        }
+
         $booking->forceFill([
             'resource_id' => (int) $snapshot['resource_id'],
             'start_date' => $snapshot['start_date'],
@@ -650,7 +663,7 @@ class PriorityEventUndoService
     {
         foreach ($emailNotifications as $notification) {
             $booking = BookingRequest::query()
-                ->with(['user', 'resource', 'vehicles'])
+                ->with(['user', 'resource', 'vehicles', 'facilities'])
                 ->find($notification['booking_id']);
             if (! $booking) {
                 continue;

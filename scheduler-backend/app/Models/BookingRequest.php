@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class BookingRequest extends Model
@@ -106,6 +108,50 @@ class BookingRequest extends Model
         )
             ->withPivot('price_per_hour')
             ->withTrashed();
+    }
+
+    public function facilities(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            Resource::class,
+            'booking_facilities',
+            'booking_id',
+            'resource_id',
+            'booking_id',
+            'resource_id'
+        )
+            ->withPivot('price_per_day')
+            ->withTrashed();
+    }
+
+    public function requestedResources(): Collection
+    {
+        $resources = strtolower((string) $this->resource?->type) === 'vehicle'
+            ? $this->vehicles
+            : $this->facilities;
+
+        if ($resources->isNotEmpty()) {
+            return $resources
+                ->sortBy(fn (Resource $resource) => (int) $resource->resource_id === (int) $this->resource_id ? 0 : 1)
+                ->values();
+        }
+
+        return $this->resource
+            ? new Collection([$this->resource])
+            : new Collection;
+    }
+
+    /**
+     * @return array<int>
+     */
+    public function requestedResourceIds(): array
+    {
+        return $this->requestedResources()
+            ->pluck('resource_id')
+            ->map(fn ($id): int => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
     }
 
     public function approvals()
