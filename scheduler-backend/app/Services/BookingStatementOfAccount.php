@@ -15,6 +15,7 @@ class BookingStatementOfAccount
         $endDate = Carbon::parse($booking->end_date ?? $booking->start_date)->startOfDay();
         $resource = $booking->resource;
         $isVehicle = strtolower((string) $resource?->type) === 'vehicle';
+        $isMixed = $booking->vehicles->isNotEmpty() && $booking->facilities->isNotEmpty();
         $resourceType = $isVehicle ? 'Vehicle' : 'Facility';
 
         if ($isVehicle) {
@@ -66,7 +67,7 @@ class BookingStatementOfAccount
             $quantity = $endDate >= $startDate
                 ? (int) $startDate->diffInDays($endDate) + 1
                 : 0;
-            $facilities = $booking->requestedResources();
+            $facilities = $booking->facilities;
             if ($facilities->isEmpty()) {
                 $facilities = collect([$resource])->filter();
             }
@@ -98,6 +99,82 @@ class BookingStatementOfAccount
             $quantityLabel = "{$quantity} booked day".($quantity === 1 ? '' : 's');
             $rateLabel = 'Daily rate';
             $durationLabel = null;
+        }
+
+        if ($isMixed) {
+            if ($isVehicle) {
+                $facilityQuantity = $endDate >= $startDate
+                    ? (int) $startDate->diffInDays($endDate) + 1
+                    : 0;
+                $secondaryCharges = $booking->facilities->map(function ($facility) use ($booking, $facilityQuantity) {
+                    $rate = $this->validRate(
+                        $facility->pivot?->price_per_day
+                            ?? ((int) $facility->resource_id === (int) $booking->resource_id
+                                ? $booking->price_per_day
+                                : $facility->price_per_day)
+                    );
+                    $amount = $rate !== null && $facilityQuantity > 0
+                        ? round($rate * $facilityQuantity, 2)
+                        : null;
+
+                    return [
+                        'resource_name' => $facility->name,
+                        'quantity' => $facilityQuantity,
+                        'quantity_label' => "{$facilityQuantity} booked day".($facilityQuantity === 1 ? '' : 's'),
+                        'rate' => $rate,
+                        'amount' => $amount,
+                        'amount_formatted' => $amount === null ? null : '₱'.number_format($amount, 2),
+                    ];
+                })->values();
+                $vehicleQuantity = $quantity;
+            } else {
+                $startAt = Carbon::parse(
+                    $startDate->toDateString().' '.($booking->start_time ?: '00:00')
+                );
+                $endAt = $booking->end_time
+                    ? Carbon::parse($endDate->toDateString().' '.$booking->end_time)
+                    : $endDate->copy()->addDay()->startOfDay();
+                $vehicleDurationMinutes = max(0, (int) floor(($endAt->getTimestamp() - $startAt->getTimestamp()) / 60));
+                $vehicleQuantity = (int) ceil($vehicleDurationMinutes / 60);
+                $secondaryCharges = $booking->vehicles->map(function ($vehicle) use ($booking, $vehicleQuantity) {
+                    $rate = $this->validRate(
+                        $vehicle->pivot?->price_per_hour
+                            ?? ((int) $vehicle->resource_id === (int) $booking->resource_id
+                                ? $booking->price_per_hour
+                                : $vehicle->price_per_hour)
+                    );
+                    $amount = $rate !== null && $vehicleQuantity > 0
+                        ? round($rate * $vehicleQuantity, 2)
+                        : null;
+
+                    return [
+                        'resource_name' => $vehicle->name,
+                        'quantity' => $vehicleQuantity,
+                        'quantity_label' => "{$vehicleQuantity} billable hour".($vehicleQuantity === 1 ? '' : 's'),
+                        'rate' => $rate,
+                        'amount' => $amount,
+                        'amount_formatted' => $amount === null ? null : '₱'.number_format($amount, 2),
+                    ];
+                })->values();
+                $durationMinutes = $vehicleDurationMinutes;
+                $durationLabel = sprintf(
+                    '%dh%s',
+                    intdiv($vehicleDurationMinutes, 60),
+                    $vehicleDurationMinutes % 60 ? ' '.($vehicleDurationMinutes % 60).'m' : ''
+                );
+                $facilityQuantity = $quantity;
+            }
+
+            $charges = $charges->concat($secondaryCharges)->values();
+            $amount = $charges->contains(fn ($charge) => $charge['amount'] === null)
+                ? null
+                : round((float) $charges->sum('amount'), 2);
+            $rate = null;
+            $resourceType = 'Mixed';
+            $chargeTitle = 'Facility use and vehicle rental';
+            $quantityLabel = "{$facilityQuantity} booked day".($facilityQuantity === 1 ? '' : 's')
+                ." and {$vehicleQuantity} billable hour".($vehicleQuantity === 1 ? '' : 's');
+            $rateLabel = 'Daily and hourly rates';
         }
 
         $referenceNumber = $booking->reference_id ?: '#'.$booking->booking_id;

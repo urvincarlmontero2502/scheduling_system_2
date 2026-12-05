@@ -20,3 +20,15 @@ test("uses facility records when generic resource names are unavailable", () => 
   ]);
   assert.deepEqual(getBookingResourceIds(booking), ["7", "9"]);
 });
+
+test("includes both resource types when generic resource names are unavailable", () => {
+  const booking = {
+    facilities: [{ resource_id: 7, name: "Municipal Hall" }],
+    vehicles: [{ resource_id: 12, name: "Utility Van" }],
+  };
+
+  assert.deepEqual(getBookingResourceNames(booking), [
+    "Municipal Hall",
+    "Utility Van",
+  ]);
+});

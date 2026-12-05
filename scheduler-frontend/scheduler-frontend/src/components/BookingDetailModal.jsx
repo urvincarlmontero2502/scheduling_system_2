@@ -116,10 +116,18 @@ export default function BookingDetailModal({
   const resourceNames = getBookingResourceNames(booking);
   const primaryResourceName = resourceNames[0];
   const resourceName = resourceNames.join(", ");
+  const primaryIsVehicle =
+    (booking.resource_type || booking.item_type || "").toLowerCase().includes("vehicle");
+  const hasVehicleResources =
+    (Array.isArray(booking.vehicles) && booking.vehicles.length > 0) || primaryIsVehicle;
+  const hasFacilityResources =
+    (Array.isArray(booking.facilities) && booking.facilities.length > 0) || !primaryIsVehicle;
   const resourceType =
-    (booking.resource_type || booking.item_type || "").toLowerCase().includes("vehicle")
-      ? "Vehicle"
-      : "Facility";
+    hasVehicleResources && hasFacilityResources
+      ? "Mixed"
+      : hasVehicleResources
+        ? "Vehicle"
+        : "Facility";
   const statusConfig = STATUS_CONFIG[status] || STATUS_CONFIG.pending;
 
   const isRedacted = booking.is_redacted === true;
@@ -148,7 +156,7 @@ export default function BookingDetailModal({
   const destination = booking.destination || booking.travel_destination || "";
   const attendees = booking.attendees;
   const priorityCategory = booking.priority_category || null;
-  const vehicleDetails = resourceType === "Vehicle"
+  const vehicleDetails = hasVehicleResources
     ? (Array.isArray(booking.vehicles) && booking.vehicles.length
         ? booking.vehicles
         : [{
@@ -157,7 +165,7 @@ export default function BookingDetailModal({
             price_per_hour: booking.price_per_hour,
           }])
     : [];
-  const facilityEstimate = resourceType === "Facility"
+  const facilityEstimate = hasFacilityResources
     ? calculateFacilityBookingEstimate(booking)
     : null;
   const vehicleHourlyEstimates = vehicleDetails.map((vehicle) => {
@@ -182,8 +190,14 @@ export default function BookingDetailModal({
       ? vehicleHourlyEstimates.reduce((total, { estimate }) => total + estimate.total, 0)
       : null;
   const hourlyEstimate =
-    resourceType === "Vehicle" ? calculateBookingHourlyEstimate(booking) : null;
+    hasVehicleResources ? calculateBookingHourlyEstimate(booking) : null;
   const dailyEstimate = facilityEstimate;
+  const combinedEstimate =
+    resourceType === "Mixed" &&
+    Number.isFinite(totalVehicleEstimate) &&
+    Number.isFinite(dailyEstimate?.total)
+      ? totalVehicleEstimate + dailyEstimate.total
+      : null;
   const purposeValue =
     booking.purpose || booking.reason || booking.description || booking.details || "No purpose provided";
   const remarks = booking.remarks || booking.admin_remarks || "";
@@ -240,19 +254,27 @@ export default function BookingDetailModal({
     }
 
     const referenceNumber = booking.reference_id || `#${bookingId}`;
-    const amount =
-      resourceType === "Vehicle" ? totalVehicleEstimate : dailyEstimate?.total;
+    const amount = resourceType === "Mixed"
+      ? Number.isFinite(totalVehicleEstimate) && Number.isFinite(dailyEstimate?.total)
+        ? totalVehicleEstimate + dailyEstimate.total
+        : null
+      : resourceType === "Vehicle"
+        ? totalVehicleEstimate
+        : dailyEstimate?.total;
     const hasAmount = Number.isFinite(amount);
-    const chargeBasis =
-      resourceType === "Vehicle"
-        ? `${formatRentalDuration(hourlyEstimate?.durationMinutes || 0)}; ${
+    const vehicleChargeBasis = `${formatRentalDuration(hourlyEstimate?.durationMinutes || 0)}; ${
             hourlyEstimate?.billableHours ?? "—"
           } billable hours. ${vehicleHourlyEstimates.map(({ vehicle, rate, estimate }) =>
             `${vehicle.name}: ${formatResourcePrice(rate)} per hour, ${estimate?.total == null ? "for assessment" : formatResourcePrice(estimate.total)}`
-          ).join("; ")}`
-        : `${dailyEstimate?.billableDays ?? "—"} booked calendar days. ${dailyEstimate?.resourceEstimates.map(({ name, dailyRate, total }) =>
+          ).join("; ")}`;
+    const facilityChargeBasis = `${dailyEstimate?.billableDays ?? "—"} booked calendar days. ${dailyEstimate?.resourceEstimates.map(({ name, dailyRate, total }) =>
             `${name}: ${dailyRate == null ? "rate to be assessed" : `${formatResourcePrice(dailyRate)} per day`}, ${total == null ? "for assessment" : formatResourcePrice(total)}`
           ).join("; ") || "Rates to be assessed"}`;
+    const chargeBasis = resourceType === "Mixed"
+      ? `${facilityChargeBasis}; ${vehicleChargeBasis}`
+      : resourceType === "Vehicle"
+        ? vehicleChargeBasis
+        : facilityChargeBasis;
     const destinationRow = destination
       ? `<tr><th>Destination</th><td>${escapeHtml(destination)}</td></tr>`
       : "";
@@ -384,7 +406,9 @@ export default function BookingDetailModal({
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                   {resourceNames.length > 1
-                    ? `Requested ${resourceType === "Facility" ? "Facilities" : "Vehicles"}`
+                    ? resourceType === "Mixed"
+                      ? "Requested Resources"
+                      : `Requested ${resourceType === "Facility" ? "Facilities" : "Vehicles"}`
                     : "Resource"}
                 </p>
                 <ul className="mt-1 space-y-1">
@@ -484,6 +508,21 @@ export default function BookingDetailModal({
                       : formatResourcePrice(dailyEstimate.total)}
                   </strong>
                 </p>
+              </div>
+            </section>
+          )}
+          {resourceType === "Mixed" && (
+            <section className="border-b border-slate-100 pb-5">
+              <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Combined Cost Estimate
+              </h3>
+              <div className="flex items-center justify-between rounded-xl border border-blue-100 bg-blue-50/70 p-4 text-sm text-blue-900">
+                <strong>Facility and vehicle total</strong>
+                <strong>
+                  {combinedEstimate === null
+                    ? "For assessment"
+                    : formatResourcePrice(combinedEstimate)}
+                </strong>
               </div>
             </section>
           )}

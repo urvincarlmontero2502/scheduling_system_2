@@ -73,6 +73,8 @@ class BookingDecisionService
                 $query->where(function ($resources) use ($resourceIds) {
                     $resources->whereIn('resource_id', $resourceIds)
                         ->orWhereHas('vehicles', fn ($vehicles) => $vehicles
+                            ->whereIn('resources.resource_id', $resourceIds))
+                        ->orWhereHas('facilities', fn ($facilities) => $facilities
                             ->whereIn('resources.resource_id', $resourceIds));
                 });
             })
@@ -98,7 +100,7 @@ class BookingDecisionService
                     ->where('status', 'processing')
                     ->whereNotNull('decision_at')
                     ->where('decision_at', '<=', now())
-                    ->with('vehicles')
+                    ->with(['vehicles', 'facilities'])
                     ->first();
                 if (! $seed) {
                     return ['retry' => false, 'decisions' => []];
@@ -282,9 +284,11 @@ class BookingDecisionService
             ->where(function ($query) use ($resourceIds) {
                 $query->whereIn('resource_id', $resourceIds)
                     ->orWhereHas('vehicles', fn ($vehicles) => $vehicles
+                        ->whereIn('resources.resource_id', $resourceIds))
+                    ->orWhereHas('facilities', fn ($facilities) => $facilities
                         ->whereIn('resources.resource_id', $resourceIds));
             })
-            ->with('vehicles')
+            ->with(['vehicles', 'facilities'])
             ->get();
         if ($candidates->isEmpty()) {
             return $candidates;
