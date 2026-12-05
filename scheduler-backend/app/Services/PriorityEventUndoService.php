@@ -6,6 +6,7 @@ use App\Mail\BookingPriorityEventUpdate;
 use App\Models\BookingRequest;
 use App\Models\Notification;
 use App\Models\Resource;
+use App\Models\SpecialEventTemplate;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
@@ -20,6 +21,7 @@ class PriorityEventUndoService
         private readonly ActivityLogger $activityLogger,
         private readonly BookingAvailabilityService $availability,
         private readonly PriorityEventPlanner $planner,
+        private readonly SpecialEventReservationSeeder $reservationSeeder,
     ) {}
 
     /**
@@ -61,6 +63,10 @@ class PriorityEventUndoService
             }
 
             $moves = json_decode($batch->moves, true, flags: JSON_THROW_ON_ERROR);
+            $scheduleMoves = array_values(array_filter(
+                $moves,
+                fn (array $move): bool => ($move['type'] ?? null) === 'booking_override_template_schedule',
+            ));
             $targetMoves = array_values(array_filter(
                 $moves,
                 fn (array $move): bool => in_array(
@@ -101,6 +107,37 @@ class PriorityEventUndoService
                 ->lockForUpdate()
                 ->get()
                 ->keyBy('booking_id');
+
+            $templateIds = array_values(array_unique(array_map(
+                fn (array $move): int => (int) $move['template_id'],
+                $scheduleMoves,
+            )));
+            $templates = SpecialEventTemplate::query()
+                ->whereIn('id', $templateIds)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+            foreach ($scheduleMoves as $scheduleMove) {
+                $template = $templates->get((int) $scheduleMove['template_id']);
+                if (
+                    $template === null
+                    || ! $this->templateScheduleMatches($template, $scheduleMove['after'])
+                ) {
+                    return [
+                        'undone' => false,
+                        'batch_id' => $batchId,
+                        'status' => 'blocked',
+                        'message' => 'A recurring special-event schedule changed after relocation. Nothing was undone.',
+                        'blockers' => [[
+                            'template_id' => (int) $scheduleMove['template_id'],
+                            'reason' => 'recurring_schedule_changed',
+                        ]],
+                        'restorable_booking_ids' => [],
+                        'can_restore_available_only' => false,
+                    ];
+                }
+            }
 
             $analysis = $this->analyzeRestorations(
                 $targetMoves,
@@ -179,12 +216,32 @@ class PriorityEventUndoService
                 $cancelledReservationIds[] = $reservationId;
             }
 
+            if ($scheduleMoves !== []) {
+                DB::table('special_event_moves')->where('batch_id', $batchId)->delete();
+                foreach ($scheduleMoves as $scheduleMove) {
+                    $template = $templates->get((int) $scheduleMove['template_id']);
+                    $this->removeUpcomingAnnualReservations(
+                        $template,
+                        $scheduleMove['after'],
+                        $targetIds,
+                    );
+                    $template->forceFill($scheduleMove['before'])->save();
+                    $this->reservationSeeder->syncTemplate(
+                        $template,
+                        userId: (int) $actor->user_id,
+                        rejectConflicts: true,
+                    );
+                }
+            }
+
             $isPartial = count($restoredIds) < count($targetIds);
             $batchStatus = $isPartial ? 'partially_undone' : 'undone';
             $restoredIdSet = array_flip($restoredIds);
             $blockerIds = array_flip(array_column($blockers, 'booking_id'));
             foreach ($moves as &$move) {
-                if (in_array(
+                if (($move['type'] ?? null) === 'booking_override_template_schedule') {
+                    $move['undo_status'] = 'restored';
+                } elseif (in_array(
                     $move['type'] ?? null,
                     [
                         'priority_event_reservation',
@@ -445,6 +502,74 @@ class PriorityEventUndoService
         sort($resourceIds);
 
         return $resourceIds;
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    private function templateScheduleMatches(
+        SpecialEventTemplate $template,
+        array $attributes,
+    ): bool {
+        $resourceIds = array_values(array_unique(array_map('intval', $template->resource_ids ?? [])));
+        $expectedResourceIds = array_values(array_unique(array_map(
+            'intval',
+            $attributes['resource_ids'] ?? [],
+        )));
+        sort($resourceIds, SORT_NUMERIC);
+        sort($expectedResourceIds, SORT_NUMERIC);
+
+        return (int) $template->start_year === (int) $attributes['start_year']
+            && (int) $template->start_month === (int) $attributes['start_month']
+            && (int) $template->start_day === (int) $attributes['start_day']
+            && (int) $template->end_month === (int) $attributes['end_month']
+            && (int) $template->end_day === (int) $attributes['end_day']
+            && $resourceIds === $expectedResourceIds;
+    }
+
+    /**
+     * @param  array<string, mixed>  $schedule
+     * @param  array<int>  $preservedBookingIds
+     */
+    private function removeUpcomingAnnualReservations(
+        SpecialEventTemplate $template,
+        array $schedule,
+        array $preservedBookingIds,
+    ): void {
+        $today = Carbon::now('Asia/Manila')->toDateString();
+        $scheduleStart = (int) $schedule['start_month'] * 100 + (int) $schedule['start_day'];
+        $scheduleEnd = (int) $schedule['end_month'] * 100 + (int) $schedule['end_day'];
+        $obsoleteBookingIds = DB::table('booking_request')
+            ->where('special_event_template_id', $template->id)
+            ->where('is_special_event', true)
+            ->where('status', 'confirmed')
+            ->whereNull('deleted_at')
+            ->whereDate('start_date', '>=', $today)
+            ->get(['booking_id', 'start_date'])
+            ->filter(function (object $booking) use (
+                $preservedBookingIds,
+                $schedule,
+                $scheduleStart,
+                $scheduleEnd,
+            ): bool {
+                if (in_array((int) $booking->booking_id, $preservedBookingIds, true)) {
+                    return false;
+                }
+
+                $date = Carbon::parse($booking->start_date);
+                $monthDay = $date->month * 100 + $date->day;
+
+                return $date->year >= (int) $schedule['start_year']
+                    && $monthDay >= $scheduleStart
+                    && $monthDay <= $scheduleEnd;
+            })
+            ->pluck('booking_id')
+            ->map(fn ($bookingId): int => (int) $bookingId)
+            ->all();
+
+        if ($obsoleteBookingIds !== []) {
+            DB::table('booking_request')->whereIn('booking_id', $obsoleteBookingIds)->delete();
+        }
     }
 
     /**
