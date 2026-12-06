@@ -18,6 +18,27 @@ export function getBookingResourceNames(booking = {}) {
   ];
 }
 
+export function getBookingResourceType(booking = {}) {
+  const resourceType = String(
+    booking.resource_type ||
+      booking.item_type ||
+      booking.resource?.resource_type ||
+      booking.resource?.type ||
+      "",
+  ).toLowerCase();
+
+  if (resourceType.includes("vehicle")) return "vehicle";
+  if (resourceType.includes("facility")) return "facility";
+  if (Array.isArray(booking.vehicles) && booking.vehicles.length > 0) {
+    return "vehicle";
+  }
+  if (Array.isArray(booking.facilities) && booking.facilities.length > 0) {
+    return "facility";
+  }
+
+  return "";
+}
+
 export function getBookingResourceIds(booking = {}) {
   const ids = [
     ...(Array.isArray(booking.resource_ids) ? booking.resource_ids : []),

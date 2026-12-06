@@ -5,15 +5,13 @@ import {
   getBookingEmptyMessage,
   getBookingWorkflowStats,
   isDisplacedBooking,
-  shouldShowNeedsAttentionBanner,
-  sortConfirmedBookingsUpcomingFirst,
 } from "./bookingWorkflow.js";
 
-test("defaults the bookings page to Confirmed", () => {
-  assert.equal(DEFAULT_BOOKINGS_TAB, "approved");
+test("defaults the bookings page to All", () => {
+  assert.equal(DEFAULT_BOOKINGS_TAB, "all");
 });
 
-test("counts confirmed dates and displaced bookings for workflow stats", () => {
+test("counts confirmed bookings for today and upcoming workflow stats", () => {
   const bookings = [
     { status: "confirmed", start_date: "2026-12-04", end_date: "2026-12-04" },
     { status: "approved", start_date: "2026-12-03", end_date: "2026-12-05" },
@@ -28,7 +26,7 @@ test("counts confirmed dates and displaced bookings for workflow stats", () => {
 
   assert.deepEqual(
     getBookingWorkflowStats(bookings, new Date(2026, 11, 4)),
-    { today: 2, upcoming: 1, needsAttention: 1, displacedThisMonth: 1 },
+    { today: 2, upcoming: 1 },
   );
   assert.equal(isDisplacedBooking(bookings[3]), true);
   assert.equal(isDisplacedBooking(bookings[4]), false);
@@ -41,32 +39,8 @@ test("counts confirmed dates and displaced bookings for workflow stats", () => {
   );
 });
 
-test("shows the needs-attention banner only when displaced bookings exist", () => {
-  assert.equal(shouldShowNeedsAttentionBanner(0), false);
-  assert.equal(shouldShowNeedsAttentionBanner(2), true);
-});
-
-test("returns specific positive empty-state copy for each tab", () => {
-  assert.equal(
-    getBookingEmptyMessage("pending"),
-    "All bookings are confirmed automatically. Nothing needs your attention.",
-  );
-  assert.equal(getBookingEmptyMessage("approved"), "No confirmed bookings.");
-  assert.equal(getBookingEmptyMessage("rejected"), "No cancelled bookings.");
+test("returns specific empty-state copy for each resource filter", () => {
+  assert.equal(getBookingEmptyMessage("facility"), "No facility bookings to show.");
+  assert.equal(getBookingEmptyMessage("vehicle"), "No vehicle bookings to show.");
   assert.equal(getBookingEmptyMessage("all"), "No bookings to show.");
-});
-
-test("sorts upcoming confirmed bookings before past bookings", () => {
-  const bookings = [
-    { id: 1, start_date: "2026-12-02" },
-    { id: 2, start_date: "2026-12-06" },
-    { id: 3, start_date: "2026-12-05" },
-  ];
-
-  assert.deepEqual(
-    sortConfirmedBookingsUpcomingFirst(bookings, new Date(2026, 11, 4)).map(
-      ({ id }) => id,
-    ),
-    [3, 2, 1],
-  );
 });
