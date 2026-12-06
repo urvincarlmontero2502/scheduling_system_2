@@ -782,6 +782,11 @@ export default function FacilityBookingModal({
   };
 
   const submitRecommendation = (recommendation) => {
+    if (!canSubmit) {
+      setSubmitError("Complete all required booking details before using this suggestion.");
+      return;
+    }
+
     const resource = recommendation.resource || recommendation;
     const selected = availableFacilities.find(
       (facility) =>
@@ -1025,7 +1030,8 @@ export default function FacilityBookingModal({
     formData.end_date &&
     formData.end_date >= minimumBookingDate &&
     selectedPriorityCategory &&
-    (formData.first_name.trim() || formData.last_name.trim()) &&
+    formData.first_name.trim() &&
+    formData.last_name.trim() &&
     formData.cell_number.length === 11 &&
     formData.email &&
     formData.address.trim() &&
@@ -1686,7 +1692,8 @@ export default function FacilityBookingModal({
                 </div>
                 <div>
                   <label className="mb-1 flex items-center gap-1.5 text-[12px] font-medium text-ink">
-                    <Mail size={13} className="text-brand" /> Email
+                    <Mail size={13} className="text-brand" /> Email{" "}
+                    <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="email"
