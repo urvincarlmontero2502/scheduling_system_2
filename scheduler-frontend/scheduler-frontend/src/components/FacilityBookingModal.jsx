@@ -178,7 +178,7 @@ export default function FacilityBookingModal({
     if (booking.status === "processing" && booking.booking_id) {
       setPendingBookingId(booking.booking_id);
       setDecisionStatus("processing");
-      setDecisionMessage("Checking availability...");
+      setDecisionMessage("Processing...");
       return;
     }
 
@@ -219,7 +219,7 @@ export default function FacilityBookingModal({
         const { data } = await api.fetchBookingStatus(pendingBookingId);
         if (!active) return;
         if (data.status === "processing") {
-          setDecisionMessage("Checking availability...");
+          setDecisionMessage("Processing...");
           return;
         }
         if (data.status === "confirmed") {
@@ -711,7 +711,7 @@ export default function FacilityBookingModal({
   };
 
   const submitRecommendation = (recommendation) => {
-    if (!canSubmit) {
+    if (!hasRequiredDetails) {
       setSubmitError("Complete all required booking details before using this suggestion.");
       return;
     }
@@ -755,8 +755,14 @@ export default function FacilityBookingModal({
       .finally(() => setSubmitting(false));
   };
 
-  // Apply a suggested slot to the form
+  // Apply and submit a suggested slot after required booking details are complete.
   const applySlot = (slot) => {
+    if (submitting || decisionStatus) return;
+    if (!hasRequiredDetails) {
+      setSubmitError("Complete all required booking details before using this suggestion.");
+      return;
+    }
+
     const parseSuggestion = (value) => {
       const match = String(value || "").match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
       return match ? { date: match[1], time: match[2] } : null;
@@ -771,6 +777,13 @@ export default function FacilityBookingModal({
       start_time_changed: true,
     }));
     setSuggestedSlots([]);
+    submitRecommendation({
+      resource: selectedFacility,
+      start_date: start?.date,
+      end_date: end?.date,
+      start_time: slot.start_time,
+      end_time: slot.end_time,
+    });
   };
 
   // Format minutes to "h:MM AM/PM" for display
@@ -953,7 +966,7 @@ export default function FacilityBookingModal({
     );
   };
 
-  const canSubmit =
+  const hasRequiredDetails =
     formData.start_date &&
     formData.start_date >= minimumBookingDate &&
     formData.end_date &&
@@ -966,14 +979,14 @@ export default function FacilityBookingModal({
     formData.address.trim() &&
     (!selectedVehicles.length || formData.destination.trim()) &&
     (!isSuperAdmin || specialEventOverrideReason.trim()) &&
-    !capacityConflictFacility &&
-    !conflictVehicle &&
     !selectedVehicles.some(
       (vehicle) =>
         !Number.isInteger(vehicle.duration_minutes) ||
         vehicle.duration_minutes < 1 ||
         vehicle.duration_minutes > (bookingDurationMinutes ?? 0),
     );
+  const canSubmit =
+    hasRequiredDetails && !capacityConflictFacility && !conflictVehicle;
 
   const handleAddFacility = (id) => {
     const facility = availableFacilitiesForSelection.find(
@@ -1775,16 +1788,17 @@ export default function FacilityBookingModal({
                             <button
                               key={`${slot.start_time}-${slot.end_time}`}
                               type="button"
+                              disabled={submitting || Boolean(decisionStatus)}
                               onClick={() => applySlot(slot)}
-                              className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-50"
+                              className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               {slot.label}: {formatSlotLabel(slot.start_time, slot.end_time)}
                             </button>
                           ))}
                         </div>
                         <p className="mt-1 text-[10px] text-steel">
-                          Select a suggestion to update the booking dates and times.
-                          Availability is rechecked when you submit.
+                          Selecting a suggestion submits the booking for those dates and times.
+                          Complete all required details first.
                         </p>
                       </>
                     ) : (
@@ -1837,13 +1851,17 @@ export default function FacilityBookingModal({
                     <button
                       key={idx}
                       type="button"
+                      disabled={submitting || Boolean(decisionStatus)}
                       onClick={() => applySlot(slot)}
-                      className="rounded-full border border-line bg-white px-3 py-1.5 text-[11px] font-medium text-ink transition-all hover:border-brand hover:bg-brand/5 hover:text-brand"
+                      className="rounded-full border border-line bg-white px-3 py-1.5 text-[11px] font-medium text-ink transition-all hover:border-brand hover:bg-brand/5 hover:text-brand disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {formatSlotLabel(slot.start_time, slot.end_time)}
                     </button>
                   ))}
                 </div>
+                <p className="mt-1 text-[10px] text-steel">
+                  Selecting a suggestion submits the booking. Complete all required details first.
+                </p>
               </div>
             )}
             {loadingSlots && (
@@ -1853,7 +1871,7 @@ export default function FacilityBookingModal({
             )}
             {decisionStatus === "processing" && (
               <p role="status" className="mr-auto mb-2 w-full text-[11px] text-blue-700">
-                {decisionMessage || "Checking availability..."}
+                {decisionMessage || "Processing..."}
               </p>
             )}
             {decisionStatus === "confirmed" && (
