@@ -7,6 +7,7 @@ import {
   formatResourcePrice,
   parseResourceInclusions,
 } from "../utils/resourcePricing";
+import { getFacilityTimeSuggestions } from "../utils/facilityTimeSuggestions";
 import { isSpecialEvent } from "../utils/specialEvents";
 import {
   X,
@@ -600,90 +601,18 @@ export default function FacilityBookingModal({
           String(facility.resource_id || facility.id),
       ) === index,
   );
-  const conflictTimeSuggestions = [];
-  if (conflict && requestedStart !== null && requestedEnd > requestedStart) {
-    const duration = requestedEnd - requestedStart;
-    const busyIntervals = [];
-    let hasInvalidBookingTime = false;
-
-    bookings.forEach((booking) => {
-      if (!isApprovedStatus(booking.status)) {
-        return;
-      }
-
-      const matchingFacilities = facilitiesInRequest.filter((facility) =>
-        isMatch(booking, facility.resource_id || facility.id),
-      );
-      if (matchingFacilities.length === 0) return;
-      const bookingStart = toDateTimeMins(booking.start_date, booking.start_time);
-      const bookingEnd = toDateTimeMins(
-        booking.end_date || booking.start_date,
-        booking.end_time,
-        true,
-      );
-      if (bookingStart === null || bookingEnd === null) {
-        hasInvalidBookingTime = true;
-        return;
-      }
-      matchingFacilities.forEach((facility) => {
-        const bufferMinutes = Math.max(0, Number(facility.buffer_minutes ?? 30));
-        busyIntervals.push([
-          bookingStart - bufferMinutes,
-          bookingEnd + bufferMinutes,
-        ]);
-      });
-    });
-
-    if (!hasInvalidBookingTime) {
-      busyIntervals.sort((left, right) => left[0] - right[0]);
-      const isAvailable = (start, end) =>
-        !busyIntervals.some(
-          ([busyStart, busyEnd]) => start < busyEnd && end > busyStart,
-        );
-      const toSuggestionDateTime = (minutes) =>
-        new Date(minutes * 60000).toISOString().replace("T", " ").slice(0, 19);
-      const addSuggestion = (start, label) => {
-        conflictTimeSuggestions.push({
-          start_time: toSuggestionDateTime(start),
-          end_time: toSuggestionDateTime(start + duration),
-          label,
-        });
-      };
-
-      const conflictEnd = toDateTimeMins(
-        conflict.end_date || conflict.start_date,
-        conflict.end_time,
-        true,
-      );
-      const requestedDayEnd =
-        Math.floor(requestedStart / (24 * 60)) * 24 * 60 + 24 * 60;
-      let sameDayStart = Math.max(
-        requestedStart,
-        conflictEnd + BUFFER_MINUTES,
-      );
-
-      while (sameDayStart + duration <= requestedDayEnd) {
-        if (isAvailable(sameDayStart, sameDayStart + duration)) {
-          addSuggestion(sameDayStart, "Same date, later time");
-          break;
-        }
-        const overlappingInterval = busyIntervals.find(
-          ([busyStart, busyEnd]) =>
-            sameDayStart < busyEnd && sameDayStart + duration > busyStart,
-        );
-        if (!overlappingInterval) break;
-        sameDayStart = Math.max(sameDayStart + 1, overlappingInterval[1]);
-      }
-
-      for (let dayOffset = 1; dayOffset <= 365; dayOffset += 1) {
-        const candidateStart = requestedStart + dayOffset * 24 * 60;
-        if (isAvailable(candidateStart, candidateStart + duration)) {
-          addSuggestion(candidateStart, "Another day, same time");
-          break;
-        }
-      }
-    }
-  }
+  const conflictTimeSuggestions = conflict
+    ? getFacilityTimeSuggestions({
+        bookings,
+        facilities: facilitiesInRequest,
+        conflict,
+        conflictFacility,
+        startDate: formData.start_date,
+        endDate: formData.end_date,
+        startTime: formData.start_time,
+        endTime: formData.end_time,
+      })
+    : [];
   const update = (field, value) => {
     setSubmitError(null);
     setSubmitAlternatives([]);
@@ -1846,10 +1775,7 @@ export default function FacilityBookingModal({
                             <button
                               key={`${slot.start_time}-${slot.end_time}`}
                               type="button"
-                              onClick={() => submitRecommendation({
-                                ...slot,
-                                resource: selectedFacility,
-                              })}
+                              onClick={() => applySlot(slot)}
                               className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-50"
                             >
                               {slot.label}: {formatSlotLabel(slot.start_time, slot.end_time)}
