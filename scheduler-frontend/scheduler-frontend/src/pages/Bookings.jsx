@@ -9,7 +9,6 @@ import { writeCache, invalidateCache, CACHE_KEYS } from "../utils/cache";
 import BookingDetailModal from "../components/BookingDetailModal";
 import {
   Check,
-  X,
   Building2,
   Phone,
   FileText,
@@ -36,6 +35,7 @@ import {
 import {
   getBookingResourceIds,
   getBookingResourceNames,
+  getBookingResourceType,
 } from "../utils/bookingResources";
 import {
   DEFAULT_BOOKINGS_TAB,
@@ -43,8 +43,6 @@ import {
   getBookingEmptyMessage,
   getBookingWorkflowStats,
   isDisplacedBooking,
-  shouldShowNeedsAttentionBanner,
-  sortConfirmedBookingsUpcomingFirst,
 } from "../utils/bookingWorkflow";
 import {
   formatBookingConflictDetails,
@@ -336,10 +334,12 @@ function BookingRequests() {
   const bookingStats = statsRecords[0] || {};
 
   // URL-synchronized tab + view mode
-  const [activeTab, setActiveTab] = useTabUrlSync("tab", DEFAULT_BOOKINGS_TAB);
+  const [tabFromUrl, setActiveTab] = useTabUrlSync("tab", DEFAULT_BOOKINGS_TAB);
+  const activeTab = ["all", "facility", "vehicle"].includes(tabFromUrl)
+    ? tabFromUrl
+    : "all";
   const [viewMode, setViewMode] = useViewModeUrlSync("card");
   const [search, setSearch] = useState("");
-  const [approvedReferenceSearch, setApprovedReferenceSearch] = useState("");
   const [barangayFilter, setBarangayFilter] = useState("all");
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [rejectBooking, setRejectBooking] = useState(null);
@@ -350,6 +350,12 @@ function BookingRequests() {
   const canModerate = user?.role === "admin";
   const canRemoveApproved = ["admin", "barangay_admin"].includes(user?.role);
   const canRemovePending = ["admin", "barangay_admin"].includes(user?.role);
+
+  useEffect(() => {
+    if (tabFromUrl !== activeTab) {
+      setActiveTab(activeTab);
+    }
+  }, [activeTab, setActiveTab, tabFromUrl]);
 
   // Auto-open booking detail modal when arriving from a notification click
   useEffect(() => {
@@ -475,24 +481,7 @@ function BookingRequests() {
 
   // Apply tab + search + barangay filtering
   const filteredBookings = visibleRequests.filter((b) => {
-    const rawStatus = (b.status || "").toLowerCase();
-    const status = rawStatus === "approved" ? "confirmed" : rawStatus;
-    if (activeTab === "all") {
-      /* show all */
-    } else if (activeTab === "pending") {
-      if (!isDisplacedBooking(b)) return false;
-    } else {
-      const selectedStatus = activeTab === "approved" ? "confirmed" : activeTab;
-      if (status !== selectedStatus) return false;
-    }
-
-    if (
-      activeTab === "approved" &&
-      approvedReferenceSearch.trim() &&
-      !String(b.reference_id || "")
-        .toLowerCase()
-        .includes(approvedReferenceSearch.trim().toLowerCase())
-    ) {
+    if (activeTab !== "all" && getBookingResourceType(b) !== activeTab) {
       return false;
     }
 
@@ -509,7 +498,7 @@ function BookingRequests() {
         : b.purpose || b.reason || b.description || "";
       const bookingId = b.id || b.booking_id || "";
       const combined =
-        `${resource} ${fullName} ${submittedBy.name} ${submittedBy.email} ${b.barangay || ""} ${purpose} ${bookingId}`.toLowerCase();
+        `${resource} ${fullName} ${submittedBy.name} ${submittedBy.email} ${b.barangay || ""} ${purpose} ${bookingId} ${b.reference_id || ""}`.toLowerCase();
       if (!combined.includes(searchText)) return false;
     }
 
@@ -542,43 +531,15 @@ function BookingRequests() {
     ),
   ).sort();
 
-  const displayedBookings = activeTab === "approved"
-    ? sortConfirmedBookingsUpcomingFirst(filteredBookings)
-    : filteredBookings;
+  const displayedBookings = filteredBookings;
 
   return (
     <div className="pb-12 space-y-6">
-      {shouldShowNeedsAttentionBanner(workflowStats.needsAttention) && (
-        <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-sm font-semibold text-amber-900">
-              {workflowStats.needsAttention}{" "}
-              {workflowStats.needsAttention === 1
-                ? "booking needs"
-                : "bookings need"}{" "}
-              attention
-            </p>
-            <p className="mt-1 text-xs text-amber-800">
-              These bookings were displaced by a higher-priority booking.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setActiveTab("pending")}
-            className="inline-flex shrink-0 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100"
-          >
-            View needs attention
-          </button>
-        </div>
-      )}
-
       {/* Booking workflow summary */}
-      <div className="grid grid-cols-2 gap-3 mb-4 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 mb-4">
           {[
             { label: "Today", value: workflowStats.today, Icon: Calendar, color: "text-blue-600" },
             { label: "Upcoming", value: workflowStats.upcoming, Icon: Clock, color: "text-green-600" },
-            { label: "Needs attention", value: workflowStats.needsAttention, Icon: ClipboardList, color: "text-amber-600" },
-            { label: "Displaced this month", value: workflowStats.displacedThisMonth, Icon: X, color: "text-rose-600" },
           ].map((stat) => (
             <div
               key={stat.label}
@@ -606,65 +567,9 @@ function BookingRequests() {
         )}
 
         {/* Consolidated Toolbar — matches Overview.jsx layout */ }
-        {activeTab === "approved" && (
-          <div className="mb-3 max-w-sm">
-            <label htmlFor="approved-reference-search" className="mb-1 block text-xs font-medium text-steel">
-              Search confirmed booking by reference
-            </label>
-            <div className="relative">
-              <Search
-                size={14}
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-steel"
-              />
-              <input
-                id="approved-reference-search"
-                type="search"
-                placeholder="Enter reference ID (e.g. JBG-2026-0001)"
-                value={approvedReferenceSearch}
-                onChange={(event) => setApprovedReferenceSearch(event.target.value)}
-                className="w-full rounded-lg border border-line bg-white py-2 pl-10 pr-3 text-xs outline-none focus:border-brand"
-              />
-            </div>
-          </div>
-        )}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-          {/* Left: Status Filter Pills */ }
+          {/* Left: Resource Type Filter Pills */ }
           <div className="flex overflow-x-auto gap-2 pb-1 no-scrollbar whitespace-nowrap w-full sm:w-auto">
-            <button
-              onClick={() => setActiveTab("pending")}
-              className={`flex items-center justify-center gap-2 px-4 py-2 text-[13px] font-semibold rounded-lg border transition-all shrink-0 ${
-                activeTab === "pending"
-                                  ? "bg-brand text-white shadow-sm border-brand"
-                  : "bg-white border border-line text-steel hover:bg-paper transition-colors"
-              }`}
-            >
-              Needs attention
-              {workflowStats.needsAttention > 0 && (
-                <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                  {workflowStats.needsAttention}
-                </span>
-              )}
-            </button>
-            <button
-              onClick={() => setActiveTab("approved")}
-              className={`flex items-center justify-center gap-2 px-4 py-2 text-[13px] font-semibold rounded-lg border transition-all shrink-0 ${
-                activeTab === "approved"
-                                  ? "bg-brand text-white shadow-sm border-brand"
-                  : "bg-white border border-line text-steel hover:bg-paper transition-colors"
-              }`}
-            >
-              Confirmed
-            </button>
-            <button
-              onClick={() => setActiveTab("rejected")}
-              className={`flex items-center justify-center gap-2 px-4 py-2 text-[13px] font-semibold rounded-lg border transition-all shrink-0 ${
-                activeTab === "rejected"
-                                  ? "bg-brand text-white shadow-sm border-brand"
-                  : "bg-white border border-line text-steel hover:bg-paper transition-colors"
-              }`}
-            >
-              Cancelled
-            </button>
             <button
               onClick={() => setActiveTab("all")}
               className={`flex items-center justify-center gap-2 px-4 py-2 text-[13px] font-semibold rounded-lg border transition-all shrink-0 ${
@@ -674,6 +579,26 @@ function BookingRequests() {
               }`}
             >
               All
+            </button>
+            <button
+              onClick={() => setActiveTab("facility")}
+              className={`flex items-center justify-center gap-2 px-4 py-2 text-[13px] font-semibold rounded-lg border transition-all shrink-0 ${
+                activeTab === "facility"
+                                  ? "bg-brand text-white shadow-sm border-brand"
+                  : "bg-white border border-line text-steel hover:bg-paper transition-colors"
+              }`}
+            >
+              Facility
+            </button>
+            <button
+              onClick={() => setActiveTab("vehicle")}
+              className={`flex items-center justify-center gap-2 px-4 py-2 text-[13px] font-semibold rounded-lg border transition-all shrink-0 ${
+                activeTab === "vehicle"
+                                  ? "bg-brand text-white shadow-sm border-brand"
+                  : "bg-white border border-line text-steel hover:bg-paper transition-colors"
+              }`}
+            >
+              Vehicle
             </button>
           </div>
 

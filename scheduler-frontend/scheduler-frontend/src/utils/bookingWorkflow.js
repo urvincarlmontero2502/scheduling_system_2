@@ -1,4 +1,4 @@
-export const DEFAULT_BOOKINGS_TAB = "approved";
+export const DEFAULT_BOOKINGS_TAB = "all";
 
 const DISPLACEMENT_DECISIONS = new Set([
   "displaced_by_higher_tier_booking",
@@ -48,10 +48,8 @@ export function formatDisplacementDate(value) {
 
 export function getBookingWorkflowStats(bookings, today = new Date()) {
   const todayKey = localDateKey(today);
-  const monthKey = todayKey.slice(0, 7);
   const currentBookings = Array.isArray(bookings) ? bookings : [];
   const confirmedBookings = currentBookings.filter(isConfirmedBooking);
-  const displacedBookings = currentBookings.filter(isDisplacedBooking);
 
   return {
     today: confirmedBookings.filter((booking) => {
@@ -63,46 +61,15 @@ export function getBookingWorkflowStats(bookings, today = new Date()) {
       const startDate = bookingDateKey(booking.start_date || booking.date);
       return startDate && startDate > todayKey;
     }).length,
-    needsAttention: displacedBookings.length,
-    displacedThisMonth: displacedBookings.filter((booking) =>
-      String(booking.displaced_at ?? "").slice(0, 7) === monthKey,
-    ).length,
   };
-}
-
-export function sortConfirmedBookingsUpcomingFirst(bookings, today = new Date()) {
-  const todayKey = localDateKey(today);
-
-  return [...bookings].sort((left, right) => {
-    const leftDate = bookingDateKey(left.start_date || left.date);
-    const rightDate = bookingDateKey(right.start_date || right.date);
-    const leftIsUpcoming = leftDate > todayKey;
-    const rightIsUpcoming = rightDate > todayKey;
-
-    if (leftIsUpcoming !== rightIsUpcoming) {
-      return leftIsUpcoming ? -1 : 1;
-    }
-
-    if (leftIsUpcoming) {
-      return leftDate.localeCompare(rightDate);
-    }
-
-    return rightDate.localeCompare(leftDate);
-  });
-}
-
-export function shouldShowNeedsAttentionBanner(count) {
-  return count > 0;
 }
 
 export function getBookingEmptyMessage(tab) {
   switch (tab) {
-    case "pending":
-      return "All bookings are confirmed automatically. Nothing needs your attention.";
-    case "approved":
-      return "No confirmed bookings.";
-    case "rejected":
-      return "No cancelled bookings.";
+    case "facility":
+      return "No facility bookings to show.";
+    case "vehicle":
+      return "No vehicle bookings to show.";
     default:
       return "No bookings to show.";
   }
