@@ -158,7 +158,7 @@ export default function VehicleBookingModal({
     if (booking.status === "processing" && booking.booking_id) {
       setPendingBookingId(booking.booking_id);
       setDecisionStatus("processing");
-      setDecisionMessage("Checking availability...");
+      setDecisionMessage("Processing...");
       return;
     }
 
@@ -199,7 +199,7 @@ export default function VehicleBookingModal({
         const { data } = await api.fetchBookingStatus(pendingBookingId);
         if (!active) return;
         if (data.status === "processing") {
-          setDecisionMessage("Checking availability...");
+          setDecisionMessage("Processing...");
           return;
         }
         if (data.status === "confirmed") {
@@ -1586,7 +1586,7 @@ export default function VehicleBookingModal({
             )}
             {decisionStatus === "processing" && (
               <p role="status" className="mr-auto mb-2 w-full text-[11px] text-blue-700">
-                {decisionMessage || "Checking availability..."}
+                {decisionMessage || "Processing..."}
               </p>
             )}
             {decisionStatus === "confirmed" && (
