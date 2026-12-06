@@ -1532,12 +1532,7 @@ export default function VehicleBookingModal({
                           <button
                             key={`${slot.start_time}-${slot.end_time}`}
                             type="button"
-                            onClick={() =>
-                              submitRecommendation({
-                                ...slot,
-                                resource: selectedVehicle,
-                              })
-                            }
+                            onClick={() => applySlot(slot)}
                             className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-100"
                           >
                             {slot.label}: {formatSlotLabel(slot.start_time, slot.end_time)}
@@ -1568,10 +1563,7 @@ export default function VehicleBookingModal({
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => submitRecommendation({
-                        ...slot,
-                        resource: selectedVehicle,
-                      })}
+                      onClick={() => applySlot(slot)}
                       className="rounded-full border border-line bg-white px-3 py-1.5 text-[11px] font-medium text-ink transition-all hover:border-brand hover:bg-brand/5 hover:text-brand"
                     >
                       {formatSlotLabel(slot.start_time, slot.end_time)}
